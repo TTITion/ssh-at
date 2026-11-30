@@ -1,39 +1,41 @@
-name: Release
+name: Build x86_64 Release
 
 on:
   push:
+    branches:
+      - fix/x86_64-build
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（如 v0.1.2）；留空则只构建并上传 artifact，不创建 Release'
+        required: false
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag || '' }}
 
 jobs:
-  publish-tauri:
+  build:
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            args: '--target x86_64-unknown-linux-gnu'
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            args: '--target aarch64-apple-darwin'
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            args: '--target x86_64-apple-darwin'
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
-            args: '--target x86_64-pc-windows-msvc'
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4.1.7
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4.4.0
+        uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: 22
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -42,60 +44,42 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Add Rust target
-        run: rustup target add ${{ matrix.target }}
-
-      - name: Install dependencies (ubuntu only)
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Install frontend dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
-      - uses: tauri-apps/tauri-action@v0
-        id: tauri-build
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'SSH-AT v__VERSION__'
-          releaseBody: 'See the assets to download this version and install.'
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }} --features custom-protocol
+      - name: Build Tauri app (${{ matrix.target }})
+        run: pnpm tauri build --target ${{ matrix.target }} --features custom-protocol
 
       - name: Generate SHA256 checksums
         shell: bash
         run: |
-          if [[ "${{ matrix.platform }}" == "ubuntu-22.04" ]]; then
-            cd target/${{ matrix.target }}/release/bundle/appimage
-            for file in *.AppImage; do
-              sha256sum "$file" > "${file}-sha256sum.txt"
-            done
-            cd ../deb
-            for file in *.deb; do
-              sha256sum "$file" > "${file}-sha256sum.txt"
-            done
-          elif [[ "${{ matrix.platform }}" == "macos-latest" ]]; then
-            cd target/${{ matrix.target }}/release/bundle/dmg
-            for file in *.dmg; do
-              shasum -a 256 "$file" > "${file}-sha256sum.txt"
-            done
-          elif [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
-            cd target/${{ matrix.target }}/release/bundle/msi
-            for file in *.msi; do
-              sha256sum "$file" > "${file}-sha256sum.txt"
-            done
-          fi
+          set -euo pipefail
+          BUNDLE="src-tauri/target/${{ matrix.target }}/release/bundle"
+          for f in "$BUNDLE"/msi/*.msi; do
+            [ -e "$f" ] || continue
+            sha256sum "$f" > "${f}-sha256sum.txt"
+          done
 
-      - name: Upload checksums to release
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-at-windows-x86_64
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: SSH-AT ${{ env.RELEASE_TAG }}
+          body: 'See the assets to download this version and install.'
+          draft: false
+          prerelease: false
           files: |
-            target/${{ matrix.target }}/release/bundle/**/*-sha256sum.txt
-          tag_name: ${{ github.ref_name }}
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
