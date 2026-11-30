@@ -13,6 +13,24 @@ use objc2_app_kit::NSApplication;
 #[cfg(target_os = "macos")]
 use objc2_foundation::MainThreadMarker;
 
+/// 读取设置里的 `close_to_tray`（点关闭按钮时是否最小化到托盘）。
+/// 读不到文件或字段时按「最小化到托盘」处理，保持原有行为。
+fn close_to_tray_enabled() -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return true;
+    };
+    let Ok(text) = std::fs::read_to_string(home.join(".ssh-at").join("settings.json")) else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return true;
+    };
+    value
+        .get("close_to_tray")
+        .and_then(|item| item.as_bool())
+        .unwrap_or(true)
+}
+
 fn main() {
     eprintln!("[MAIN] Starting application...");
 
@@ -33,6 +51,13 @@ fn main() {
                 let window_clone = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        // 设置里关掉「最小化到托盘」时，直接退出应用
+                        if !close_to_tray_enabled() {
+                            eprintln!("[WINDOW] close_to_tray=false, quitting");
+                            window_clone.app_handle().exit(0);
+                            return;
+                        }
+
                         api.prevent_close();
                         let _ = window_clone.hide();
 
@@ -72,6 +97,7 @@ fn main() {
             system::app_version,
             system::set_window_theme,
             known_hosts::list_known_hosts,
+            known_hosts::remove_known_hosts_entries,
             settings::load_settings,
             settings::save_settings,
         ])

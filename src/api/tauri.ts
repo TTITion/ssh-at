@@ -110,21 +110,45 @@ export interface KnownHostEntry {
   pattern: string
   host: string
   port: number
-  key_type: string
-  marker: string | null
+  key_types: string[]
+  markers: string[]
   matched_host: string | null
+  revoked: boolean
 }
 
 export interface KnownHostsReport {
   path: string
   exists: boolean
   entries: KnownHostEntry[]
+  /** 唯一主机数 */
+  host_count: number
+  /** 密钥记录条数（文件里的有效记录数） */
+  key_count: number
+  matched_count: number
+  unmatched_count: number
   hashed_count: number
-  skipped_count: number
+  invalid_count: number
+}
+
+export interface KnownHostTarget {
+  host: string
+  port: number
+}
+
+export interface RemovalOutcome {
+  removed_lines: number
+  removed_patterns: number
+  remaining_keys: number
+  backup_path: string | null
+  skipped_reason: string | null
 }
 
 export const listKnownHosts = (): Promise<KnownHostsReport> =>
   invoke('list_known_hosts')
+
+/** 删除 known_hosts 中指定的主机记录（后端会先备份再原子写回）。 */
+export const removeKnownHosts = (targets: KnownHostTarget[]): Promise<RemovalOutcome> =>
+  invoke('remove_known_hosts_entries', { targets })
 
 // Backup operations
 export const listBackups = (): Promise<BackupInfo[]> =>
@@ -160,6 +184,8 @@ export interface AppSettings {
   auto_backup: boolean
   backup_limit: number
   confirm_delete: boolean
+  /** 点窗口关闭按钮时最小化到托盘（false = 直接退出） */
+  close_to_tray: boolean
 }
 
 export const loadSettings = (): Promise<AppSettings> =>

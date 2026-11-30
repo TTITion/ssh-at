@@ -1,9 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
+  Alert,
+  Badge,
   Box,
   Button,
   IconButton,
   Paper,
+  Snackbar,
   Table,
   TableBody,
   TableCell,
@@ -13,6 +16,7 @@ import {
   TextField,
   Typography,
   Chip,
+  Tooltip,
 } from '@mui/material'
 import { Add, Edit, Delete, Search, Refresh, Dns } from '@mui/icons-material'
 import { useMemo, useState } from 'react'
@@ -23,12 +27,12 @@ import HostDialog from '../components/HostDialog'
 import KnownHostsDialog from '../components/KnownHostsDialog'
 
 function HostsPage() {
-  console.log('[HostsPage] 🟢 Component mounted/re-rendered')
   const [searchQuery, setSearchQuery] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [knownHostsOpen, setKnownHostsOpen] = useState(false)
   const [editingHost, setEditingHost] = useState<HostEntry | undefined>()
   const [prefilledHost, setPrefilledHost] = useState<HostEntry | undefined>()
+  const [toast, setToast] = useState<{ message: string; severity: 'success' | 'error' } | null>(null)
   const queryClient = useQueryClient()
   const { t } = useTranslation()
 
@@ -77,25 +81,14 @@ function HostsPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: async (hostName: string) => {
-      console.log('[deleteMutation] 🔥 mutationFn called with:', hostName)
-      try {
-        const result = await deleteHost(hostName)
-        console.log('[deleteMutation] 🔥 deleteHost returned:', result)
-        return result
-      } catch (err) {
-        console.error('[deleteMutation] 🔥 deleteHost threw error:', err)
-        throw err
-      }
-    },
+    mutationFn: (hostName: string) => deleteHost(hostName),
     onSuccess: () => {
-      console.log('[deleteMutation] 🔥 onSuccess called')
       queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
       queryClient.invalidateQueries({ queryKey: ['backups'] })
+      queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
     },
     onError: (error) => {
-      console.error('[deleteMutation] 🔥 onError called:', error)
-      alert(`删除失败: ${error}`)
+      setToast({ message: t('hosts.deleteFailed', { error: String(error) }), severity: 'error' })
     },
   })
 
@@ -103,44 +96,33 @@ function HostsPage() {
     const query = searchQuery.toLowerCase()
     return (
       host.host.toLowerCase().includes(query) ||
+      host.comment?.toLowerCase().includes(query) ||
       host.hostname?.toLowerCase().includes(query) ||
       host.user?.toLowerCase().includes(query)
     )
   }).filter(host => host && host.host) // 过滤掉无效的 host 对象
 
-  // 调试输出
-  if (searchQuery) {
-    console.log('[HostsPage] Search query:', searchQuery)
-    console.log('[HostsPage] Filtered hosts count:', filteredHosts?.length)
-    console.log('[HostsPage] Filtered hosts:', filteredHosts)
-  }
-
   const handleDelete = async (hostName: string) => {
-    console.log('[HostsPage] handleDelete called with:', hostName)
-
     try {
       // 读取 settings，检查是否需要确认
       const settings = await loadSettings()
 
       if (settings.confirm_delete) {
         // 使用 Tauri dialog API 显示确认对话框
-        const confirmed = await ask(`确定要删除主机 "${hostName}" 吗？`, {
-          title: '确认删除',
+        const confirmed = await ask(t('hosts.deleteConfirm', { hostName }), {
+          title: t('hosts.deleteConfirmTitle'),
           kind: 'warning',
         })
 
         if (!confirmed) {
-          console.log('[HostsPage] Delete cancelled by user')
           return
         }
       }
 
-      console.log('[HostsPage] Calling deleteMutation.mutateAsync...')
       await deleteMutation.mutateAsync(hostName)
-      console.log('[HostsPage] Delete succeeded')
+      setToast({ message: t('hosts.deleteSuccess', { hostName }), severity: 'success' })
     } catch (error) {
-      console.error('[HostsPage] Delete failed in handleDelete:', error)
-      alert(`删除失败: ${error}`)
+      setToast({ message: t('hosts.deleteFailed', { error: String(error) }), severity: 'error' })
     }
   }
 
@@ -157,14 +139,19 @@ function HostsPage() {
   }
 
   const handleSave = async (host: HostEntry) => {
-    console.log('[HostsPage] handleSave - received host.host:', host.host)
-    if (editingHost) {
-      await updateMutation.mutateAsync({ name: editingHost.host, entry: host })
-    } else {
-      await addMutation.mutateAsync(host)
+    try {
+      if (editingHost) {
+        await updateMutation.mutateAsync({ name: editingHost.host, entry: host })
+        setToast({ message: t('hosts.saveSuccess', { hostName: host.host }), severity: 'success' })
+      } else {
+        await addMutation.mutateAsync(host)
+        setToast({ message: t('hosts.addSuccess', { hostName: host.host }), severity: 'success' })
+      }
+      // 新增后信任状态可能变化
+      queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
+    } catch (error) {
+      setToast({ message: t('hosts.saveFailed', { error: String(error) }), severity: 'error' })
     }
-    // 新增后信任状态可能变化
-    queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
   }
 
   // 从 known_hosts 未收录记录预填「添加主机」对话框
@@ -185,11 +172,15 @@ function HostsPage() {
 
   const trustLabel = (host: HostEntry) => {
     if (!knownHosts || !knownHosts.exists) {
-      return { text: t('hosts.trustUnavailable'), color: 'default' as const }
+      return {
+        text: t('hosts.trustUnavailable'),
+        color: 'default' as const,
+        hint: t('hosts.trustUnavailableHint'),
+      }
     }
     return trustedHosts.has(host.host)
-      ? { text: t('hosts.trustSeen'), color: 'success' as const }
-      : { text: t('hosts.trustMissing'), color: 'default' as const }
+      ? { text: t('hosts.trustSeen'), color: 'success' as const, hint: t('hosts.trustSeenHint') }
+      : { text: t('hosts.trustMissing'), color: 'warning' as const, hint: t('hosts.trustMissingHint') }
   }
 
   return (
@@ -198,13 +189,20 @@ function HostsPage() {
         <Typography variant="h4" fontWeight={600}>
           {t('hosts.title')}
         </Typography>
-        <Box sx={{ display: 'flex', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
           <Button startIcon={<Refresh />} onClick={() => refetch()}>
             {t('hosts.refresh')}
           </Button>
-          <Button startIcon={<Dns />} onClick={() => setKnownHostsOpen(true)}>
-            {t('hosts.knownHosts')}
-          </Button>
+          <Badge
+            color="warning"
+            badgeContent={knownHosts?.unmatched_count ?? 0}
+            overlap="rectangular"
+            sx={{ '& .MuiBadge-badge': { right: 6, top: 6 } }}
+          >
+            <Button startIcon={<Dns />} onClick={() => setKnownHostsOpen(true)}>
+              {t('hosts.knownHosts')}
+            </Button>
+          </Badge>
           <Button variant="contained" startIcon={<Add />} onClick={handleAdd}>
             {t('hosts.addHost')}
           </Button>
@@ -225,6 +223,10 @@ function HostsPage() {
         loading={knownHostsLoading}
         onClose={() => setKnownHostsOpen(false)}
         onAddAsHost={handleAddFromKnownHosts}
+        onRemoved={() => {
+          queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
+          queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
+        }}
       />
 
       <Paper sx={{ mb: 3, p: 2.5 }}>
@@ -298,12 +300,14 @@ function HostsPage() {
                     )}
                   </TableCell>
                   <TableCell sx={{ py: 2 }}>
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      color={trustLabel(host).color}
-                      label={trustLabel(host).text}
-                    />
+                    <Tooltip title={trustLabel(host).hint} placement="top">
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        color={trustLabel(host).color}
+                        label={trustLabel(host).text}
+                      />
+                    </Tooltip>
                   </TableCell>
                   <TableCell align="right" sx={{ py: 2 }}>
                     <IconButton
@@ -336,6 +340,22 @@ function HostsPage() {
           </TableBody>
         </Table>
       </TableContainer>
+
+      <Snackbar
+        open={Boolean(toast)}
+        autoHideDuration={4000}
+        onClose={() => setToast(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert
+          severity={toast?.severity ?? 'success'}
+          variant="filled"
+          onClose={() => setToast(null)}
+          sx={{ maxWidth: 560 }}
+        >
+          {toast?.message}
+        </Alert>
+      </Snackbar>
     </Box>
   )
 }
