@@ -57,15 +57,15 @@ jobs:
         shell: bash
         run: |
           echo "=== bundle dirs ==="
-          find src-tauri/target -type d -name bundle -print 2>/dev/null || true
+          find target -type d -name bundle -print 2>/dev/null || true
           echo "=== msi files ==="
-          find src-tauri/target -type f -name '*.msi' -print 2>/dev/null || true
+          find target -type f -name '*.msi' -print 2>/dev/null || true
 
       - name: Generate SHA256 checksums
         shell: bash
         run: |
           set -euo pipefail
-          find src-tauri/target -type f -path '*/release/bundle/msi/*.msi' -print0 |
+          find target -type f -path '*/release/bundle/msi/*.msi' -print0 |
             while IFS= read -r -d '' f; do
               sha256sum "$f" > "${f}-sha256sum.txt"
             done
@@ -75,8 +75,8 @@ jobs:
         with:
           name: ssh-at-windows-x86_64
           path: |
-            src-tauri/target/release/bundle/**
-            src-tauri/target/*/release/bundle/**
+            target/release/bundle/**
+            target/*/release/bundle/**
           if-no-files-found: error
 
       - name: Create or update GitHub Release
@@ -89,7 +89,7 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            src-tauri/target/release/bundle/**/*
-            src-tauri/target/*/release/bundle/**/*
+            target/release/bundle/**/*
+            target/*/release/bundle/**/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
