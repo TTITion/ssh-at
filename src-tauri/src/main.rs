@@ -96,8 +96,12 @@ fn main() {
             system::open_config_dir,
             system::app_version,
             system::set_window_theme,
+            system::open_ssh_session,
             known_hosts::list_known_hosts,
             known_hosts::remove_known_hosts_entries,
+            known_hosts::modify_known_hosts_entries,
+            known_hosts::read_known_hosts_text,
+            known_hosts::write_known_hosts_text,
             settings::load_settings,
             settings::save_settings,
         ])

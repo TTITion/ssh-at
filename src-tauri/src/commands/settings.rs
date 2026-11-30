@@ -10,6 +10,8 @@ pub struct AppSettings {
     pub confirm_delete: bool,
     /// 点窗口关闭按钮时最小化到托盘（false = 直接退出）
     pub close_to_tray: bool,
+    /// 「连接」时用哪个终端：auto / wt / console
+    pub terminal: String,
 }
 
 impl Default for AppSettings {
@@ -19,6 +21,7 @@ impl Default for AppSettings {
             backup_limit: 10,
             confirm_delete: true,
             close_to_tray: true,
+            terminal: "auto".to_string(),
         }
     }
 }

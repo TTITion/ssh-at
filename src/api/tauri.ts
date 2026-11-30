@@ -69,16 +69,8 @@ export const addHost = (entry: HostEntry): Promise<void> =>
 export const updateHost = (name: string, entry: HostEntry): Promise<void> =>
   invoke('update_host', { name, entry })
 
-export const deleteHost = async (name: string): Promise<void> => {
-  console.log('[tauri.ts deleteHost] 🔥 Invoking delete_host command with:', name)
-  try {
-    await invoke('delete_host', { name })
-    console.log('[tauri.ts deleteHost] 🔥 Command succeeded')
-  } catch (error) {
-    console.error('[tauri.ts deleteHost] 🔥 Command failed with error:', error)
-    throw error
-  }
-}
+export const deleteHost = (name: string): Promise<void> =>
+  invoke('delete_host', { name })
 
 export const searchHosts = (query: string): Promise<HostEntry[]> =>
   invoke('search_hosts', { query })
@@ -105,12 +97,17 @@ export const deleteSshKey = (path: string): Promise<void> =>
 export const readPublicKey = (privateKeyPath: string): Promise<string> =>
   invoke('read_public_key', { privateKeyPath })
 
-// known_hosts operations（只读 ~/.ssh/known_hosts，不接受路径参数）
+// known_hosts operations（只读写 ~/.ssh/known_hosts，不接受路径参数）
 export interface KnownHostEntry {
   pattern: string
   host: string
   port: number
+  /** 该主机记录过的密钥类型（去重） */
   key_types: string[]
+  /** 该主机的密钥记录条数（同类型重复会重复计入） */
+  key_count: number
+  /** 出现超过一次的密钥类型 */
+  duplicate_types: string[]
   markers: string[]
   matched_host: string | null
   revoked: boolean
@@ -126,6 +123,9 @@ export interface KnownHostsReport {
   key_count: number
   matched_count: number
   unmatched_count: number
+  multi_key_count: number
+  duplicate_key_count: number
+  revoked_count: number
   hashed_count: number
   invalid_count: number
 }
@@ -133,7 +133,16 @@ export interface KnownHostsReport {
 export interface KnownHostTarget {
   host: string
   port: number
+  /** 不传 = 删除该主机全部记录 */
+  key_type?: string
 }
+
+/** 精细化操作：整机删除 / 按类型删除 / 仅保留某类型 / 同类型只留最后一条 */
+export type KnownHostOp =
+  | { kind: 'removeHost'; host: string; port: number }
+  | { kind: 'removeKeyType'; host: string; port: number; keyType: string }
+  | { kind: 'keepKeyType'; host: string; port: number; keyType: string }
+  | { kind: 'keepLastKeyType'; host: string; port: number; keyType: string }
 
 export interface RemovalOutcome {
   removed_lines: number
@@ -143,12 +152,39 @@ export interface RemovalOutcome {
   skipped_reason: string | null
 }
 
+export interface RawFile {
+  path: string
+  exists: boolean
+  content: string
+}
+
+export interface WriteOutcome {
+  backup_path: string | null
+  line_count: number
+  key_count: number
+}
+
 export const listKnownHosts = (): Promise<KnownHostsReport> =>
   invoke('list_known_hosts')
 
 /** 删除 known_hosts 中指定的主机记录（后端会先备份再原子写回）。 */
 export const removeKnownHosts = (targets: KnownHostTarget[]): Promise<RemovalOutcome> =>
   invoke('remove_known_hosts_entries', { targets })
+
+/** 精细化改写 known_hosts（按密钥类型瘦身、同类型去重等）。 */
+export const modifyKnownHosts = (ops: KnownHostOp[]): Promise<RemovalOutcome> =>
+  invoke('modify_known_hosts_entries', { ops })
+
+/** 读取 known_hosts 原文（配置编辑器用）。 */
+export const readKnownHostsText = (): Promise<RawFile> =>
+  invoke('read_known_hosts_text')
+
+/** 覆盖写入 known_hosts 原文；会清空全部记录时须显式 allowEmpty。 */
+export const writeKnownHostsText = (
+  content: string,
+  allowEmpty: boolean
+): Promise<WriteOutcome> =>
+  invoke('write_known_hosts_text', { content, allowEmpty })
 
 // Backup operations
 export const listBackups = (): Promise<BackupInfo[]> =>
@@ -157,16 +193,8 @@ export const listBackups = (): Promise<BackupInfo[]> =>
 export const restoreBackup = (backupId: number): Promise<void> =>
   invoke('restore_backup', { backupId })
 
-export const deleteBackup = async (backupId: number): Promise<void> => {
-  console.log('[tauri.ts deleteBackup] 🔥 Invoking delete_backup command with:', backupId)
-  try {
-    await invoke('delete_backup', { backupId })
-    console.log('[tauri.ts deleteBackup] 🔥 Command succeeded')
-  } catch (error) {
-    console.error('[tauri.ts deleteBackup] 🔥 Command failed with error:', error)
-    throw error
-  }
-}
+export const deleteBackup = (backupId: number): Promise<void> =>
+  invoke('delete_backup', { backupId })
 
 // System operations
 export const openConfigDir = (): Promise<void> =>
@@ -179,13 +207,31 @@ export const getAppVersion = (): Promise<string> =>
 export const setWindowTheme = (mode: 'light' | 'dark' | 'system'): Promise<void> =>
   invoke('set_window_theme', { mode })
 
+export interface SessionLaunch {
+  /** windows-terminal / console / direct */
+  terminal: string
+  fell_back: boolean
+  message: string | null
+}
+
+/** 在新终端里打开 `ssh <alias>`（不经过 shell）。 */
+export const openSshSession = (
+  alias: string,
+  terminal?: string
+): Promise<SessionLaunch> =>
+  invoke('open_ssh_session', { alias, terminal })
+
 // Settings operations
+export type TerminalPreference = 'auto' | 'wt' | 'console'
+
 export interface AppSettings {
   auto_backup: boolean
   backup_limit: number
   confirm_delete: boolean
   /** 点窗口关闭按钮时最小化到托盘（false = 直接退出） */
   close_to_tray: boolean
+  /** 「连接」时用哪个终端 */
+  terminal: TerminalPreference
 }
 
 export const loadSettings = (): Promise<AppSettings> =>

@@ -1,8 +1,8 @@
-//! `~/.ssh/known_hosts` 解析、主机关联与记录清理。
+//! `~/.ssh/known_hosts` 解析、主机关联、记录清理与原始文本读写。
 //!
 //! 设计约束（与 fork 的安全边界一致）：
 //! - 只读写固定路径 `<home>/.ssh/known_hosts`，不接受前端传入的任意路径；
-//! - 删除前强制备份为同目录 `known_hosts.bak-<时间戳>`，再用临时文件原子替换；
+//! - 任何写操作前强制备份为同目录 `known_hosts.bak-<时间戳>`，备份失败即放弃写入；
 //! - 不引入新的加密依赖：本模块只解析主机名/端口/密钥类型，不计算指纹；
 //! - 哈希条目（`|1|...`）无法反解主机名，既不参与匹配也不参与删除，只计数。
 
@@ -21,6 +21,10 @@ pub struct KnownHostEntry {
     pub port: u16,
     /// 该主机记录过的密钥类型（去重，保持出现顺序）
     pub key_types: Vec<String>,
+    /// 该主机的密钥记录条数（同一类型出现多次会重复计入）
+    pub key_count: usize,
+    /// 出现超过一次的密钥类型：通常是服务器重装/换钥后旧记录没清
+    pub duplicate_types: Vec<String>,
     /// `@cert-authority` / `@revoked` 等标记（去重）
     pub markers: Vec<String>,
     /// 命中的 SSH config 主机别名；None 表示主机列表里没有
@@ -41,19 +45,58 @@ pub struct KnownHostsReport {
     pub key_count: usize,
     /// 已存在于 SSH config 的主机数
     pub matched_count: usize,
-    /// 不在 SSH config 里的主机数
+    /// 不在 SSH config 里的主机数（孤儿/僵尸记录）
     pub unmatched_count: usize,
+    /// 含多种密钥算法的主机数
+    pub multi_key_count: usize,
+    /// 存在「同类型重复」的主机数
+    pub duplicate_key_count: usize,
+    /// 含 `@revoked` 的主机数
+    pub revoked_count: usize,
     /// 哈希条目数量：不可逆，无法参与匹配
     pub hashed_count: usize,
     /// 无法解析的行数
     pub invalid_count: usize,
 }
 
-/// 删除目标：主机名 + 端口。
+/// 删除目标：主机名 + 端口（可选限定密钥类型）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KnownHostTarget {
     pub host: String,
     pub port: u16,
+    /// `None` = 删除该主机全部记录；`Some(t)` = 只删除该密钥类型
+    #[serde(default)]
+    pub key_type: Option<String>,
+}
+
+/// 对 known_hosts 的精细化操作。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum KnownHostOp {
+    /// 删除该主机在 known_hosts 里的全部记录
+    #[serde(rename_all = "camelCase")]
+    RemoveHost { host: String, port: u16 },
+    /// 只删除该主机的指定密钥类型
+    #[serde(rename_all = "camelCase")]
+    RemoveKeyType {
+        host: String,
+        port: u16,
+        key_type: String,
+    },
+    /// 只保留该主机的指定密钥类型，其它类型全部删除
+    #[serde(rename_all = "camelCase")]
+    KeepKeyType {
+        host: String,
+        port: u16,
+        key_type: String,
+    },
+    /// 同一 (主机, 端口, 类型) 有多条时，只保留文件里最后一条
+    #[serde(rename_all = "camelCase")]
+    KeepLastKeyType {
+        host: String,
+        port: u16,
+        key_type: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,11 +113,38 @@ pub struct RemovalOutcome {
     pub skipped_reason: Option<String>,
 }
 
+/// known_hosts 原始文本（供配置编辑器读取）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RawFile {
+    pub path: String,
+    pub exists: bool,
+    pub content: String,
+}
+
+/// 原始文本保存结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct WriteOutcome {
+    /// 覆盖前的备份路径；文件原本不存在时为 None
+    pub backup_path: Option<String>,
+    pub line_count: usize,
+    pub key_count: usize,
+}
+
+/// 单行校验问题。
+#[derive(Debug, Clone, Serialize)]
+pub struct ValidationIssue {
+    /// 1 起的行号
+    pub line: usize,
+    pub message: String,
+}
+
 struct ParsedEntry {
     pattern: String,
     host: String,
     port: u16,
     key_types: Vec<String>,
+    type_counts: HashMap<String, usize>,
+    key_count: usize,
     markers: Vec<String>,
 }
 
@@ -100,6 +170,9 @@ pub fn load_known_hosts(hosts: &[HostEntry]) -> KnownHostsReport {
         key_count: 0,
         matched_count: 0,
         unmatched_count: 0,
+        multi_key_count: 0,
+        duplicate_key_count: 0,
+        revoked_count: 0,
         hashed_count: 0,
         invalid_count: 0,
     };
@@ -127,6 +200,17 @@ pub fn load_known_hosts(hosts: &[HostEntry]) -> KnownHostsReport {
         .filter(|e| e.matched_host.is_some())
         .count();
     report.unmatched_count = report.host_count - report.matched_count;
+    report.multi_key_count = report
+        .entries
+        .iter()
+        .filter(|e| e.key_types.len() > 1)
+        .count();
+    report.duplicate_key_count = report
+        .entries
+        .iter()
+        .filter(|e| !e.duplicate_types.is_empty())
+        .count();
+    report.revoked_count = report.entries.iter().filter(|e| e.revoked).count();
     report
 }
 
@@ -185,6 +269,8 @@ fn parse_entries(content: &str) -> ParseResult {
             match positions.get(&key) {
                 Some(&index) => {
                     let entry = &mut entries[index];
+                    entry.key_count += 1;
+                    *entry.type_counts.entry(key_type.clone()).or_insert(0) += 1;
                     if !entry.key_types.iter().any(|t| t == &key_type) {
                         entry.key_types.push(key_type.clone());
                     }
@@ -196,11 +282,15 @@ fn parse_entries(content: &str) -> ParseResult {
                 }
                 None => {
                     positions.insert(key, entries.len());
+                    let mut type_counts = HashMap::new();
+                    type_counts.insert(key_type.clone(), 1usize);
                     entries.push(ParsedEntry {
                         pattern: display_pattern(&host, port),
                         host,
                         port,
                         key_types: vec![key_type.clone()],
+                        type_counts,
+                        key_count: 1,
                         markers: marker.iter().cloned().collect(),
                     });
                 }
@@ -273,12 +363,20 @@ fn link(entries: Vec<ParsedEntry>, hosts: &[HostEntry]) -> Vec<KnownHostEntry> {
                 .map(|(_, _, alias)| alias.clone());
 
             let revoked = entry.markers.iter().any(|m| m == "@revoked");
+            let duplicate_types = entry
+                .key_types
+                .iter()
+                .filter(|t| entry.type_counts.get(*t).copied().unwrap_or(0) > 1)
+                .cloned()
+                .collect();
 
             KnownHostEntry {
                 pattern: entry.pattern,
                 host: entry.host,
                 port: entry.port,
                 key_types: entry.key_types,
+                key_count: entry.key_count,
+                duplicate_types,
                 markers: entry.markers,
                 matched_host,
                 revoked,
@@ -288,31 +386,268 @@ fn link(entries: Vec<ParsedEntry>, hosts: &[HostEntry]) -> Vec<KnownHostEntry> {
 }
 
 // ---------------------------------------------------------------------------
-// 删除
+// 原始文本读写（配置编辑器用）
 // ---------------------------------------------------------------------------
 
-/// 从 known_hosts 中移除指定 `主机+端口` 的记录。
+/// 读取 known_hosts 原文。文件不存在时返回 `exists: false` + 空内容。
+pub fn read_raw() -> Result<RawFile, String> {
+    let path = known_hosts_path().ok_or_else(|| "无法定位 ~/.ssh/known_hosts".to_string())?;
+
+    if !path.exists() {
+        return Ok(RawFile {
+            path: path.display().to_string(),
+            exists: false,
+            content: String::new(),
+        });
+    }
+
+    let content =
+        std::fs::read_to_string(&path).map_err(|e| format!("读取 known_hosts 失败: {e}"))?;
+
+    Ok(RawFile {
+        path: path.display().to_string(),
+        exists: true,
+        content,
+    })
+}
+
+/// 校验待写入的 known_hosts 文本，返回所有问题（由调用方截断展示）。
+///
+/// 规则刻意保守：宁可拒绝保存，也不让文件变成 OpenSSH 解析不了的样子。
+pub fn validate_raw(content: &str) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+
+    for (index, line) in content.lines().enumerate() {
+        let line_no = index + 1;
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        if line.contains('\0') {
+            issues.push(ValidationIssue {
+                line: line_no,
+                message: "包含 NUL 字符".to_string(),
+            });
+            continue;
+        }
+
+        let mut fields: Vec<&str> = trimmed.split_whitespace().collect();
+        if fields[0].starts_with('@') {
+            fields.remove(0);
+        }
+
+        if fields.len() < 3 {
+            issues.push(ValidationIssue {
+                line: line_no,
+                message: "少于 3 段（应为：主机 密钥类型 密钥）".to_string(),
+            });
+            continue;
+        }
+
+        let key_type = fields[1];
+        let looks_valid = key_type.starts_with("ssh-")
+            || key_type.starts_with("ecdsa-")
+            || key_type.starts_with("sk-")
+            || key_type.starts_with("rsa-")
+            || key_type == "ssh-dss"
+            || key_type.contains("@openssh.com");
+
+        if !looks_valid {
+            issues.push(ValidationIssue {
+                line: line_no,
+                message: format!("第 2 段 {:?} 不像密钥类型", key_type),
+            });
+        }
+    }
+
+    issues
+}
+
+/// 覆盖写入 known_hosts 原文。
+///
+/// - 内容非法（见 [`validate_raw`]）时不写；
+/// - 若原本有记录、新内容里一条有效记录都没有，必须显式 `allow_empty`；
+/// - 写前备份，写后原子替换，换行风格沿用原文件。
+pub fn write_raw(content: &str, allow_empty: bool) -> Result<WriteOutcome, String> {
+    let path = known_hosts_path().ok_or_else(|| "无法定位 ~/.ssh/known_hosts".to_string())?;
+    write_raw_at(&path, content, allow_empty)
+}
+
+fn write_raw_at(path: &Path, content: &str, allow_empty: bool) -> Result<WriteOutcome, String> {
+    let issues = validate_raw(content);
+    if !issues.is_empty() {
+        let detail = issues
+            .iter()
+            .take(3)
+            .map(|issue| format!("第 {} 行：{}", issue.line, issue.message))
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!("内容校验未通过 —— {detail}"));
+    }
+
+    let parsed = parse_entries(content);
+    if parsed.key_count == 0 && !allow_empty {
+        let previous = std::fs::read_to_string(path)
+            .map(|text| parse_entries(&text).key_count)
+            .unwrap_or(0);
+        if previous > 0 {
+            return Err("新内容里没有任何有效记录，这会清空全部信任记录，需要显式确认".to_string());
+        }
+    }
+
+    let crlf = std::fs::read_to_string(path)
+        .map(|text| text.contains("\r\n"))
+        .unwrap_or_else(|_| content.contains("\r\n"));
+
+    let mut text = content.replace("\r\n", "\n");
+    if crlf {
+        text = text.replace('\n', "\r\n");
+    }
+
+    let backup_path = if path.exists() {
+        Some(backup_file(path)?.display().to_string())
+    } else {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建 .ssh 目录失败: {e}"))?;
+        }
+        None
+    };
+
+    atomic_write(path, &text)?;
+
+    Ok(WriteOutcome {
+        backup_path,
+        line_count: text.lines().count(),
+        key_count: parsed.key_count,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 记录清理
+// ---------------------------------------------------------------------------
+
+/// 一次清理操作被翻译成的「删除计划」。
+#[derive(Default)]
+struct RemovalPlan {
+    /// 整机删除
+    drop_all: HashSet<(String, u16)>,
+    /// 按密钥类型删除
+    drop_type: HashSet<(String, u16, String)>,
+    /// 只保留指定类型
+    keep_type: HashMap<(String, u16), String>,
+    /// 同类型重复时只保留最后一条
+    keep_last: HashSet<(String, u16, String)>,
+}
+
+impl RemovalPlan {
+    fn is_empty(&self) -> bool {
+        self.drop_all.is_empty()
+            && self.drop_type.is_empty()
+            && self.keep_type.is_empty()
+            && self.keep_last.is_empty()
+    }
+}
+
+/// 从 known_hosts 中移除指定 `主机+端口` 的全部记录（兼容旧调用）。
+pub fn remove_known_hosts(targets: &[KnownHostTarget]) -> Result<RemovalOutcome, String> {
+    let ops: Vec<KnownHostOp> = targets
+        .iter()
+        .map(|target| match &target.key_type {
+            Some(key_type) => KnownHostOp::RemoveKeyType {
+                host: target.host.clone(),
+                port: target.port,
+                key_type: key_type.clone(),
+            },
+            None => KnownHostOp::RemoveHost {
+                host: target.host.clone(),
+                port: target.port,
+            },
+        })
+        .collect();
+
+    apply_ops(&ops)
+}
+
+/// 按精细化操作清单改写 known_hosts。
 ///
 /// - 同一行里若有多个主机（逗号分隔），只摘除命中的那个，其余保留；
 /// - 哈希条目不动（无法确定是否命中）；
 /// - 写入前备份为 `known_hosts.bak-<YYYYMMDD-HHMMSS>`，备份失败则拒绝写入。
-pub fn remove_known_hosts(targets: &[KnownHostTarget]) -> Result<RemovalOutcome, String> {
-    let wanted: HashSet<(String, u16)> = targets
-        .iter()
-        .map(|t| (normalize_host(&t.host), t.port))
-        .filter(|(host, _)| !host.is_empty())
-        .collect();
+pub fn apply_ops(ops: &[KnownHostOp]) -> Result<RemovalOutcome, String> {
+    let plan = build_plan(ops);
 
-    if wanted.is_empty() {
-        return Err("没有有效的主机可删除".to_string());
+    if plan.is_empty() {
+        return Err("没有有效的主机可处理".to_string());
     }
 
     let path = known_hosts_path().ok_or_else(|| "无法定位 ~/.ssh/known_hosts".to_string())?;
-    remove_at(&path, &wanted)
+    rewrite_at(&path, &plan)
+}
+
+fn build_plan(ops: &[KnownHostOp]) -> RemovalPlan {
+    let mut plan = RemovalPlan::default();
+
+    for op in ops {
+        match op {
+            KnownHostOp::RemoveHost { host, port } => {
+                let host = normalize_host(host);
+                if !host.is_empty() {
+                    plan.drop_all.insert((host, *port));
+                }
+            }
+            KnownHostOp::RemoveKeyType {
+                host,
+                port,
+                key_type,
+            } => {
+                let host = normalize_host(host);
+                if !host.is_empty() && !key_type.trim().is_empty() {
+                    plan.drop_type
+                        .insert((host, *port, key_type.trim().to_string()));
+                }
+            }
+            KnownHostOp::KeepKeyType {
+                host,
+                port,
+                key_type,
+            } => {
+                let host = normalize_host(host);
+                if !host.is_empty() && !key_type.trim().is_empty() {
+                    plan.keep_type
+                        .insert((host, *port), key_type.trim().to_string());
+                }
+            }
+            KnownHostOp::KeepLastKeyType {
+                host,
+                port,
+                key_type,
+            } => {
+                let host = normalize_host(host);
+                if !host.is_empty() && !key_type.trim().is_empty() {
+                    // 同一条主机既要求整机删除又要求去重时，以去重为准
+                    plan.drop_all.remove(&(host.clone(), *port));
+                    plan.keep_last
+                        .insert((host, *port, key_type.trim().to_string()));
+                }
+            }
+        }
+    }
+
+    plan
 }
 
 /// 在指定路径上执行删除。抽出来是为了让单测用临时文件，绝不碰真实的 `~/.ssh/known_hosts`。
 fn remove_at(path: &Path, wanted: &HashSet<(String, u16)>) -> Result<RemovalOutcome, String> {
+    let plan = RemovalPlan {
+        drop_all: wanted.clone(),
+        ..Default::default()
+    };
+    rewrite_at(path, &plan)
+}
+
+fn rewrite_at(path: &Path, plan: &RemovalPlan) -> Result<RemovalOutcome, String> {
     let mut outcome = RemovalOutcome {
         removed_lines: 0,
         removed_patterns: 0,
@@ -329,52 +664,76 @@ fn remove_at(path: &Path, wanted: &HashSet<(String, u16)>) -> Result<RemovalOutc
         std::fs::read_to_string(path).map_err(|e| format!("读取 known_hosts 失败: {e}"))?;
     let crlf = content.contains("\r\n");
 
+    // 第一遍：为「只保留最后一条」记录每种 (host, port, type) 最后一次出现的行号
+    let mut last_line: HashMap<(String, u16, String), usize> = HashMap::new();
+    if !plan.keep_last.is_empty() {
+        for (index, line) in content.lines().enumerate() {
+            let Some(record) = parse_line(line) else {
+                continue;
+            };
+            if record.key_type.is_empty() {
+                continue;
+            }
+            for pattern in &record.patterns {
+                let (host, port) = split_host_port(pattern);
+                let triple = (host, port, record.key_type.clone());
+                if plan.keep_last.contains(&triple) {
+                    last_line.insert(triple, index);
+                }
+            }
+        }
+    }
+
+    // 第二遍：重建文件
     let mut output: Vec<String> = Vec::new();
     let mut remaining_keys = 0usize;
 
-    for line in content.lines() {
-        let trimmed = line.trim();
-
-        // 空行、注释、无法解析的行：原样保留
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+    for (index, line) in content.lines().enumerate() {
+        let Some(record) = parse_line(line) else {
+            // 空行 / 注释 / 无法解析：原样保留
             output.push(line.to_string());
             continue;
-        }
+        };
 
-        let mut fields: Vec<&str> = trimmed.split_whitespace().collect();
-        let mut marker: Option<&str> = None;
-        if fields[0].starts_with('@') {
-            marker = Some(fields.remove(0));
-        }
-
-        if fields.len() < 3 {
-            output.push(line.to_string());
-            continue;
-        }
-
-        let patterns_field = fields[0];
-        // fields[1] 是密钥类型、fields[2] 是密钥本体，两者都要保留
-        let remainder = fields[1..].join(" ");
-
-        // 哈希行不参与匹配，原样保留
-        if patterns_field.starts_with("|1|") || patterns_field.starts_with("|2|") {
+        if record.key_type.is_empty() {
+            // 哈希行：不参与匹配，原样保留
             output.push(line.to_string());
             remaining_keys += 1;
             continue;
         }
 
-        let patterns: Vec<&str> = patterns_field
-            .split(',')
-            .map(|p| p.trim())
-            .filter(|p| !p.is_empty())
-            .collect();
-
         let mut kept: Vec<&str> = Vec::new();
         let mut removed_here = 0usize;
 
-        for pattern in &patterns {
+        for pattern in &record.patterns {
             let (host, port) = split_host_port(pattern);
-            if wanted.contains(&(host, port)) {
+            if host.is_empty() {
+                kept.push(pattern);
+                continue;
+            }
+
+            let key = (host.clone(), port);
+            let triple = (host, port, record.key_type.clone());
+
+            let mut drop = plan.drop_all.contains(&key) || plan.drop_type.contains(&triple);
+
+            if !drop {
+                if let Some(keep) = plan.keep_type.get(&key) {
+                    if keep != &record.key_type {
+                        drop = true;
+                    }
+                }
+            }
+
+            if !drop && plan.keep_last.contains(&triple) {
+                if let Some(&last) = last_line.get(&triple) {
+                    if last != index {
+                        drop = true;
+                    }
+                }
+            }
+
+            if drop {
                 removed_here += 1;
                 outcome.removed_patterns += 1;
             } else {
@@ -384,22 +743,21 @@ fn remove_at(path: &Path, wanted: &HashSet<(String, u16)>) -> Result<RemovalOutc
 
         if removed_here == 0 {
             output.push(line.to_string());
-            remaining_keys += patterns.len().max(1);
+            remaining_keys += kept.len();
             continue;
         }
 
         if kept.is_empty() {
-            // 整行删除
             outcome.removed_lines += 1;
             continue;
         }
 
-        // 只摘掉部分主机，重建该行
-        let head = match marker {
+        // 只摘掉部分主机，重建该行（保留 @marker 与密钥类型/密钥本体）
+        let head = match record.marker {
             Some(m) => format!("{m} "),
             None => String::new(),
         };
-        output.push(format!("{}{} {}", head, kept.join(","), remainder));
+        output.push(format!("{}{} {}", head, kept.join(","), record.remainder));
         remaining_keys += kept.len();
     }
 
@@ -424,10 +782,63 @@ fn remove_at(path: &Path, wanted: &HashSet<(String, u16)>) -> Result<RemovalOutc
     Ok(outcome)
 }
 
+/// 解析单行的结构：可选的 `@marker`、pattern 列表、密钥类型、剩余部分（类型 + 密钥）。
+struct LineRecord<'a> {
+    marker: Option<&'a str>,
+    patterns: Vec<&'a str>,
+    /// 空字符串表示哈希行（不参与匹配）
+    key_type: String,
+    /// `key_type key...` 拼回原样的内容
+    remainder: String,
+}
+
+fn parse_line(line: &str) -> Option<LineRecord<'_>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+
+    let mut fields: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut marker = None;
+    if fields.first().is_some_and(|f| f.starts_with('@')) {
+        marker = Some(fields.remove(0));
+    }
+
+    if fields.len() < 3 {
+        return None;
+    }
+
+    let patterns_field = fields[0];
+    if patterns_field.starts_with("|1|") || patterns_field.starts_with("|2|") {
+        return Some(LineRecord {
+            marker,
+            patterns: Vec::new(),
+            key_type: String::new(),
+            remainder: String::new(),
+        });
+    }
+
+    let patterns: Vec<&str> = patterns_field
+        .split(',')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    // fields[1] 是密钥类型、fields[2] 是密钥本体，两者都要保留
+    let remainder = fields[1..].join(" ");
+
+    Some(LineRecord {
+        marker,
+        patterns,
+        key_type: fields[1].to_string(),
+        remainder,
+    })
+}
+
 fn backup_file(path: &Path) -> Result<PathBuf, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let backup = path.with_file_name(format!("known_hosts.bak-{stamp}"));
-    std::fs::copy(path, &backup).map_err(|e| format!("备份 known_hosts 失败，已取消删除: {e}"))?;
+    std::fs::copy(path, &backup).map_err(|e| format!("备份 known_hosts 失败，已取消写入: {e}"))?;
     Ok(backup)
 }
 
@@ -490,6 +901,22 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.key_count, 3);
         assert_eq!(parsed.entries[0].key_types.len(), 3);
+        assert_eq!(parsed.entries[0].key_count, 3);
+        assert!(parsed.entries[0].type_counts.values().all(|c| *c == 1));
+    }
+
+    #[test]
+    fn same_type_written_twice_is_flagged_as_duplicate() {
+        let content = "\
+10.0.0.1 ssh-ed25519 AAAA
+10.0.0.1 ssh-ed25519 BBBB
+";
+        let parsed = parse_entries(content);
+        let linked = link(parsed.entries, &[]);
+
+        assert_eq!(linked[0].key_count, 2);
+        assert_eq!(linked[0].key_types.len(), 1);
+        assert_eq!(linked[0].duplicate_types, vec!["ssh-ed25519".to_string()]);
     }
 
     #[test]
@@ -642,5 +1069,176 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(hashed));
         assert!(!text.contains("10.0.0.1"));
+    }
+
+    #[test]
+    fn remove_key_type_keeps_other_algorithms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        std::fs::write(
+            &path,
+            "10.0.0.1 ecdsa-sha2-nistp256 AAAA\n10.0.0.1 ssh-rsa BBBB\n10.0.0.1 ssh-ed25519 CCCC\n",
+        )
+        .unwrap();
+
+        let plan = build_plan(&[KnownHostOp::RemoveKeyType {
+            host: "10.0.0.1".to_string(),
+            port: 22,
+            key_type: "ssh-rsa".to_string(),
+        }]);
+        let outcome = rewrite_at(&path, &plan).unwrap();
+
+        assert_eq!(outcome.removed_patterns, 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("ssh-rsa"));
+        assert!(text.contains("ecdsa-sha2-nistp256"));
+        assert!(text.contains("ssh-ed25519"));
+    }
+
+    #[test]
+    fn keep_key_type_drops_all_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        std::fs::write(
+            &path,
+            "10.0.0.1 ecdsa-sha2-nistp256 AAAA\n10.0.0.1 ssh-rsa BBBB\n10.0.0.1 ssh-ed25519 CCCC\n10.0.0.2 ssh-rsa DDDD\n",
+        )
+        .unwrap();
+
+        let plan = build_plan(&[KnownHostOp::KeepKeyType {
+            host: "10.0.0.1".to_string(),
+            port: 22,
+            key_type: "ssh-ed25519".to_string(),
+        }]);
+        let outcome = rewrite_at(&path, &plan).unwrap();
+
+        assert_eq!(outcome.removed_patterns, 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text.trim(),
+            "10.0.0.1 ssh-ed25519 CCCC\n10.0.0.2 ssh-rsa DDDD"
+        );
+    }
+
+    #[test]
+    fn keep_last_key_type_removes_earlier_duplicates_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        std::fs::write(
+            &path,
+            "10.0.0.1 ssh-ed25519 OLD\n10.0.0.1 ssh-rsa KEEP\n10.0.0.1 ssh-ed25519 NEW\n",
+        )
+        .unwrap();
+
+        let plan = build_plan(&[KnownHostOp::KeepLastKeyType {
+            host: "10.0.0.1".to_string(),
+            port: 22,
+            key_type: "ssh-ed25519".to_string(),
+        }]);
+        let outcome = rewrite_at(&path, &plan).unwrap();
+
+        assert_eq!(outcome.removed_patterns, 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ssh-rsa KEEP"));
+        assert!(text.contains("ssh-ed25519 NEW"));
+        assert!(!text.contains("ssh-ed25519 OLD"));
+    }
+
+    #[test]
+    fn keep_last_keeps_the_final_line_across_multi_pattern_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        std::fs::write(
+            &path,
+            "a.example.com,b.example.com ssh-ed25519 OLD\na.example.com ssh-ed25519 NEW\n",
+        )
+        .unwrap();
+
+        let plan = build_plan(&[KnownHostOp::KeepLastKeyType {
+            host: "a.example.com".to_string(),
+            port: 22,
+            key_type: "ssh-ed25519".to_string(),
+        }]);
+        let outcome = rewrite_at(&path, &plan).unwrap();
+
+        assert_eq!(outcome.removed_patterns, 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        // 第一行只摘掉 a，b 保留
+        assert!(text.contains("b.example.com ssh-ed25519 OLD"));
+        assert!(text.contains("a.example.com ssh-ed25519 NEW"));
+    }
+
+    #[test]
+    fn validate_rejects_short_lines_and_bad_key_types() {
+        let issues = validate_raw("10.0.0.1 ssh-ed25519\n10.0.0.1 not-a-key AAAA\n");
+
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].line, 1);
+        assert_eq!(issues[1].line, 2);
+    }
+
+    #[test]
+    fn validate_accepts_markers_hash_and_comments() {
+        let content = "\
+# comment
+@cert-authority *.example.com ssh-rsa AAAA
+@revoked 10.0.0.1 ssh-ed25519 BBBB
+|1|abc=|def= ssh-ed25519 CCCC
+sk-ssh-ed25519@openssh.com DDDD
+";
+        // 最后一行只有 2 段，应当被拒
+        let issues = validate_raw(content);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].line, 5);
+    }
+
+    #[test]
+    fn write_raw_backs_up_and_normalizes_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        std::fs::write(&path, "10.0.0.1 ssh-ed25519 AAAA\r\n").unwrap();
+
+        let outcome = write_raw_at(&path, "10.0.0.2 ssh-ed25519 BBBB\n", false).unwrap();
+
+        assert!(outcome.backup_path.is_some());
+        assert_eq!(outcome.key_count, 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\r\n"), "应沿用原文件的 CRLF");
+        assert!(text.contains("10.0.0.2"));
+    }
+
+    #[test]
+    fn write_raw_refuses_to_wipe_without_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        std::fs::write(&path, "10.0.0.1 ssh-ed25519 AAAA\n").unwrap();
+
+        let err = write_raw_at(&path, "# only a comment\n", false).unwrap_err();
+        assert!(err.contains("清空"), "错误信息应说明会清空: {err}");
+
+        // 显式允许后才写得进去
+        let outcome = write_raw_at(&path, "# only a comment\n", true).unwrap();
+        assert_eq!(outcome.key_count, 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# only a comment\n");
+    }
+
+    #[test]
+    fn write_raw_rejects_invalid_content_without_touching_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        std::fs::write(&path, "10.0.0.1 ssh-ed25519 AAAA\n").unwrap();
+
+        let err = write_raw_at(&path, "10.0.0.2 ssh-ed25519\n", false).unwrap_err();
+        assert!(err.contains("第 1 行"), "应指出行号: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "10.0.0.1 ssh-ed25519 AAAA\n"
+        );
+    }
+
+    #[test]
+    fn apply_ops_rejects_empty_plan() {
+        let err = apply_ops(&[]).unwrap_err();
+        assert!(err.contains("没有有效的主机"));
     }
 }

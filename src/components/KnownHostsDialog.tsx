@@ -11,6 +11,9 @@ import {
   Divider,
   IconButton,
   InputAdornment,
+  ListSubheader,
+  Menu,
+  MenuItem,
   Paper,
   Stack,
   Table,
@@ -25,17 +28,17 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
-import { Add, Delete, Search } from '@mui/icons-material'
+import { Add, CleaningServices, Delete, Search } from '@mui/icons-material'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  removeKnownHosts,
+  modifyKnownHosts,
   type KnownHostEntry,
-  type KnownHostTarget,
+  type KnownHostOp,
   type KnownHostsReport,
 } from '../api/tauri'
 
-type Filter = 'all' | 'unmatched' | 'matched'
+type Filter = 'all' | 'orphan' | 'matched' | 'multi' | 'duplicate' | 'revoked'
 
 interface KnownHostsDialogProps {
   open: boolean
@@ -51,35 +54,153 @@ interface Notice {
   message: string
 }
 
+interface PendingAction {
+  ops: KnownHostOp[]
+  summary: string
+  count: number
+}
+
 const entryKey = (entry: KnownHostEntry) => `${entry.host}:${entry.port}`
 
-const toTarget = (entry: KnownHostEntry): KnownHostTarget => ({
-  host: entry.host,
-  port: entry.port,
-})
+/** 需要处理的问题排在前面：重复 > 已吊销 > 多密钥 > 孤儿 > 正常 */
+const problemRank = (entry: KnownHostEntry) => {
+  if (entry.duplicate_types.length > 0) return 0
+  if (entry.revoked) return 1
+  if (entry.key_types.length > 1) return 2
+  if (!entry.matched_host) return 3
+  return 4
+}
 
 function KeyTypeCell({ entry }: { entry: KnownHostEntry }) {
   const types = entry.key_types
   if (types.length === 0) {
-    return <Typography variant="body2" color="text.secondary">-</Typography>
+    return (
+      <Typography variant="body2" color="text.secondary">
+        -
+      </Typography>
+    )
   }
 
   return (
-    <Tooltip title={types.join('、')} placement="top">
-      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+      <Tooltip title={types.join('、')} placement="top">
         <Typography variant="body2" sx={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>
           {types[0]}
         </Typography>
-        {types.length > 1 && (
+      </Tooltip>
+      {types.length > 1 && (
+        <Chip
+          size="small"
+          variant="outlined"
+          label={`+${types.length - 1}`}
+          sx={{ height: 18, fontSize: '0.68rem' }}
+        />
+      )}
+      {entry.duplicate_types.length > 0 && (
+        <Tooltip
+          title={`${entry.duplicate_types.join('、')} · ${entry.key_count} 条记录`}
+          placement="top"
+        >
           <Chip
             size="small"
+            color="error"
             variant="outlined"
-            label={`+${types.length - 1}`}
+            label="重复"
             sx={{ height: 18, fontSize: '0.68rem' }}
           />
-        )}
-      </Box>
-    </Tooltip>
+        </Tooltip>
+      )}
+    </Box>
+  )
+}
+
+function PruneMenu({
+  entry,
+  anchor,
+  onClose,
+  onOp,
+}: {
+  entry: KnownHostEntry | null
+  anchor: HTMLElement | null
+  onClose: () => void
+  onOp: (op: KnownHostOp, summary: string) => void
+}) {
+  const { t } = useTranslation()
+
+  if (!entry) return null
+
+  const multi = entry.key_types.length > 1
+  const hasDuplicate = entry.duplicate_types.length > 0
+
+  return (
+    <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={onClose}>
+      {multi && <ListSubheader disableSticky>{t('knownHosts.keepOnly')}</ListSubheader>}
+      {multi &&
+        entry.key_types.map((type) => (
+          <MenuItem
+            key={`keep-${type}`}
+            onClick={() =>
+              onOp(
+                { kind: 'keepKeyType', host: entry.host, port: entry.port, keyType: type },
+                `${entry.pattern} · ${t('knownHosts.keepOnlyItem', { type })}`,
+              )
+            }
+          >
+            {t('knownHosts.keepOnlyItem', { type })}
+          </MenuItem>
+        ))}
+
+      {hasDuplicate && <ListSubheader disableSticky>{t('knownHosts.dedupe')}</ListSubheader>}
+      {entry.duplicate_types.map((type) => (
+        <MenuItem
+          key={`dedupe-${type}`}
+          onClick={() =>
+            onOp(
+              {
+                kind: 'keepLastKeyType',
+                host: entry.host,
+                port: entry.port,
+                keyType: type,
+              },
+              `${entry.pattern} · ${t('knownHosts.dedupeItem', { type })}`,
+            )
+          }
+        >
+          {t('knownHosts.dedupeItem', { type })}
+        </MenuItem>
+      ))}
+
+      {multi && <Divider />}
+      {multi && <ListSubheader disableSticky>{t('knownHosts.removeType')}</ListSubheader>}
+      {multi &&
+        entry.key_types.map((type) => (
+          <MenuItem
+            key={`drop-${type}`}
+            onClick={() =>
+              onOp(
+                {
+                  kind: 'removeKeyType',
+                  host: entry.host,
+                  port: entry.port,
+                  keyType: type,
+                },
+                `${entry.pattern} · ${t('knownHosts.removeTypeItem', { type })}`,
+              )
+            }
+          >
+            {t('knownHosts.removeTypeItem', { type })}
+          </MenuItem>
+        ))}
+
+      <Divider />
+      <MenuItem
+        onClick={() =>
+          onOp({ kind: 'removeHost', host: entry.host, port: entry.port }, entry.pattern)
+        }
+      >
+        {t('knownHosts.delete')}
+      </MenuItem>
+    </Menu>
   )
 }
 
@@ -95,9 +216,11 @@ function KnownHostsDialog({
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string[]>([])
-  const [pending, setPending] = useState<KnownHostEntry[] | null>(null)
+  const [pending, setPending] = useState<PendingAction | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  const [menuEntry, setMenuEntry] = useState<KnownHostEntry | null>(null)
 
   // 每次打开重置筛选与选择，避免上次的残留状态
   useEffect(() => {
@@ -107,6 +230,8 @@ function KnownHostsDialog({
       setSelected([])
       setPending(null)
       setNotice(null)
+      setMenuAnchor(null)
+      setMenuEntry(null)
     }
   }, [open])
 
@@ -114,9 +239,12 @@ function KnownHostsDialog({
 
   const visible = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    return entries.filter((entry) => {
-      if (filter === 'unmatched' && entry.matched_host) return false
+    const list = entries.filter((entry) => {
+      if (filter === 'orphan' && entry.matched_host) return false
       if (filter === 'matched' && !entry.matched_host) return false
+      if (filter === 'multi' && entry.key_types.length <= 1) return false
+      if (filter === 'duplicate' && entry.duplicate_types.length === 0) return false
+      if (filter === 'revoked' && !entry.revoked) return false
       if (!keyword) return true
       return (
         entry.host.toLowerCase().includes(keyword) ||
@@ -125,6 +253,10 @@ function KnownHostsDialog({
         entry.key_types.some((type) => type.toLowerCase().includes(keyword))
       )
     })
+
+    return [...list].sort(
+      (a, b) => problemRank(a) - problemRank(b) || a.host.localeCompare(b.host, 'zh-CN'),
+    )
   }, [entries, filter, query])
 
   // 列表变化后清掉已不存在的选中项
@@ -141,6 +273,8 @@ function KnownHostsDialog({
     const keys = new Set(selected)
     return entries.filter((entry) => keys.has(entryKey(entry)))
   }, [entries, selected])
+
+  const orphans = useMemo(() => entries.filter((entry) => !entry.matched_host), [entries])
 
   const allVisibleSelected =
     visible.length > 0 && visible.every((entry) => selected.includes(entryKey(entry)))
@@ -159,16 +293,25 @@ function KnownHostsDialog({
       if (allVisibleSelected) {
         return prev.filter((key) => !visibleKeys.includes(key))
       }
-      const merged = new Set([...prev, ...visibleKeys])
-      return [...merged]
+      return [...new Set([...prev, ...visibleKeys])]
     })
   }
 
-  const handleConfirmDelete = async () => {
-    if (!pending || pending.length === 0) return
+  const closeMenu = () => {
+    setMenuAnchor(null)
+    setMenuEntry(null)
+  }
+
+  const runOp = (op: KnownHostOp, summary: string) => {
+    closeMenu()
+    setPending({ ops: [op], summary, count: 1 })
+  }
+
+  const handleConfirm = async () => {
+    if (!pending || pending.ops.length === 0) return
     setBusy(true)
     try {
-      const outcome = await removeKnownHosts(pending.map(toTarget))
+      const outcome = await modifyKnownHosts(pending.ops)
       if (outcome.removed_patterns === 0) {
         setNotice({
           severity: 'info',
@@ -198,12 +341,13 @@ function KnownHostsDialog({
     }
   }
 
-  const pendingNames = (pending ?? []).map((entry) => entry.pattern)
-  const pendingSummary = (() => {
+  const summaryText = (() => {
+    if (!pending) return ''
     const limit = 5
-    const head = pendingNames.slice(0, limit).join('、')
-    if (pendingNames.length <= limit) return head
-    return `${head} ${t('knownHosts.confirmMore', { count: pendingNames.length - limit })}`
+    const parts = pending.summary.split('\u0000').filter(Boolean)
+    const head = parts.slice(0, limit).join('、')
+    if (parts.length <= limit) return head
+    return `${head} ${t('knownHosts.confirmMore', { count: parts.length - limit })}`
   })()
 
   return (
@@ -253,6 +397,29 @@ function KnownHostsDialog({
                 variant="outlined"
                 label={`${t('knownHosts.statUnmatched')}: ${report.unmatched_count}`}
               />
+              {report.multi_key_count > 0 && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`${t('knownHosts.statMultiKey')}: ${report.multi_key_count}`}
+                />
+              )}
+              {report.duplicate_key_count > 0 && (
+                <Chip
+                  size="small"
+                  color="error"
+                  variant="outlined"
+                  label={`${t('knownHosts.statDuplicate')}: ${report.duplicate_key_count}`}
+                />
+              )}
+              {report.revoked_count > 0 && (
+                <Chip
+                  size="small"
+                  color="error"
+                  variant="outlined"
+                  label={`${t('knownHosts.statRevoked')}: ${report.revoked_count}`}
+                />
+              )}
               {report.hashed_count > 0 && (
                 <Chip
                   size="small"
@@ -287,7 +454,7 @@ function KnownHostsDialog({
             </Alert>
           )}
 
-          <Box sx={{ display: 'flex', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
+          <Box sx={{ display: 'flex', gap: 1.5, mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
             <TextField
               size="small"
               value={query}
@@ -307,10 +474,14 @@ function KnownHostsDialog({
               exclusive
               value={filter}
               onChange={(_event, value: Filter | null) => value && setFilter(value)}
+              sx={{ '& .MuiToggleButton-root': { px: 1, py: 0.35, fontSize: '0.75rem' } }}
             >
               <ToggleButton value="all">{t('knownHosts.filterAll')}</ToggleButton>
-              <ToggleButton value="unmatched">{t('knownHosts.filterUnmatched')}</ToggleButton>
+              <ToggleButton value="orphan">{t('knownHosts.filterOrphan')}</ToggleButton>
               <ToggleButton value="matched">{t('knownHosts.filterMatched')}</ToggleButton>
+              <ToggleButton value="multi">{t('knownHosts.filterMulti')}</ToggleButton>
+              <ToggleButton value="duplicate">{t('knownHosts.filterDuplicate')}</ToggleButton>
+              <ToggleButton value="revoked">{t('knownHosts.filterRevoked')}</ToggleButton>
             </ToggleButtonGroup>
           </Box>
 
@@ -357,6 +528,9 @@ function KnownHostsDialog({
                   visible.map((entry) => {
                     const key = entryKey(entry)
                     const checked = selected.includes(key)
+                    const needsAttention =
+                      entry.key_types.length > 1 || entry.duplicate_types.length > 0
+
                     return (
                       <TableRow
                         key={key}
@@ -387,14 +561,42 @@ function KnownHostsDialog({
                         </TableCell>
                         <TableCell>
                           {entry.revoked ? (
-                            <Chip size="small" color="error" variant="outlined" label={t('knownHosts.statusRevoked')} />
+                            <Chip
+                              size="small"
+                              color="error"
+                              variant="outlined"
+                              label={t('knownHosts.statusRevoked')}
+                            />
                           ) : entry.matched_host ? (
-                            <Chip size="small" color="success" variant="outlined" label={t('knownHosts.statusMatched')} />
+                            <Chip
+                              size="small"
+                              color="success"
+                              variant="outlined"
+                              label={t('knownHosts.statusMatched')}
+                            />
                           ) : (
-                            <Chip size="small" color="warning" variant="outlined" label={t('knownHosts.statusUnmatched')} />
+                            <Chip
+                              size="small"
+                              color="warning"
+                              variant="outlined"
+                              label={t('knownHosts.statusUnmatched')}
+                            />
                           )}
                         </TableCell>
-                        <TableCell align="right">
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                          {needsAttention && (
+                            <Tooltip title={t('knownHosts.prune')}>
+                              <IconButton
+                                size="small"
+                                onClick={(event) => {
+                                  setMenuEntry(entry)
+                                  setMenuAnchor(event.currentTarget)
+                                }}
+                              >
+                                <CleaningServices fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
                           {!entry.matched_host && (
                             <Tooltip title={t('knownHosts.addAsHost')}>
                               <IconButton
@@ -410,7 +612,15 @@ function KnownHostsDialog({
                             <IconButton
                               size="small"
                               color="error"
-                              onClick={() => setPending([entry])}
+                              onClick={() =>
+                                setPending({
+                                  ops: [
+                                    { kind: 'removeHost', host: entry.host, port: entry.port },
+                                  ],
+                                  summary: entry.pattern,
+                                  count: 1,
+                                })
+                              }
                             >
                               <Delete fontSize="small" />
                             </IconButton>
@@ -432,16 +642,48 @@ function KnownHostsDialog({
         </DialogContent>
 
         <Divider />
-        <DialogActions sx={{ px: 3, py: 2 }}>
+        <DialogActions sx={{ px: 3, py: 2, flexWrap: 'wrap', gap: 1 }}>
           <Typography variant="caption" color="text.secondary" sx={{ mr: 'auto' }}>
             {selected.length > 0 ? t('knownHosts.selectedCount', { count: selected.length }) : ''}
           </Typography>
+
+          {orphans.length > 0 && (
+            <Button
+              color="warning"
+              variant="outlined"
+              disabled={busy}
+              onClick={() =>
+                setPending({
+                  ops: orphans.map((entry) => ({
+                    kind: 'removeHost',
+                    host: entry.host,
+                    port: entry.port,
+                  })),
+                  summary: orphans.map((entry) => entry.pattern).join('\u0000'),
+                  count: orphans.length,
+                })
+              }
+            >
+              {t('knownHosts.cleanOrphans', { count: orphans.length })}
+            </Button>
+          )}
+
           <Button onClick={onClose}>{t('knownHosts.close')}</Button>
           <Button
             color="error"
             variant="outlined"
             disabled={selectedEntries.length === 0 || busy}
-            onClick={() => setPending(selectedEntries)}
+            onClick={() =>
+              setPending({
+                ops: selectedEntries.map((entry) => ({
+                  kind: 'removeHost',
+                  host: entry.host,
+                  port: entry.port,
+                })),
+                summary: selectedEntries.map((entry) => entry.pattern).join('\u0000'),
+                count: selectedEntries.length,
+              })
+            }
           >
             {t('knownHosts.deleteSelected', { count: selectedEntries.length })}
           </Button>
@@ -458,13 +700,21 @@ function KnownHostsDialog({
         </DialogActions>
       </Dialog>
 
+      {/* 行内瘦身菜单 */}
+      <PruneMenu
+        entry={menuEntry}
+        anchor={menuAnchor}
+        onClose={closeMenu}
+        onOp={runOp}
+      />
+
       <Dialog open={Boolean(pending)} onClose={() => (busy ? undefined : setPending(null))}>
         <DialogTitle>{t('knownHosts.confirmTitle')}</DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary">
             {t('knownHosts.confirmBody', {
-              count: pending?.length ?? 0,
-              hosts: pendingSummary,
+              count: pending?.count ?? 0,
+              hosts: summaryText,
             })}
           </Typography>
         </DialogContent>
@@ -472,7 +722,7 @@ function KnownHostsDialog({
           <Button onClick={() => setPending(null)} disabled={busy}>
             {t('knownHosts.cancel')}
           </Button>
-          <Button color="error" variant="contained" onClick={handleConfirmDelete} disabled={busy}>
+          <Button color="error" variant="contained" onClick={handleConfirm} disabled={busy}>
             {t('knownHosts.confirmOk')}
           </Button>
         </DialogActions>
