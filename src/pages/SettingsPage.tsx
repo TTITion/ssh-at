@@ -22,6 +22,7 @@ function SettingsPage() {
   const [autoBackup, setAutoBackup] = useState(true)
   const [backupLimit, setBackupLimit] = useState(10)
   const [confirmDelete, setConfirmDelete] = useState(true)
+  const [closeToTray, setCloseToTray] = useState(true)
   const [version, setVersion] = useState('—')
   const { themeMode, setThemeMode } = useThemeMode()
   const { t, i18n } = useTranslation()
@@ -39,6 +40,7 @@ function SettingsPage() {
       setAutoBackup(settings.auto_backup)
       setBackupLimit(settings.backup_limit)
       setConfirmDelete(settings.confirm_delete)
+      setCloseToTray(settings.close_to_tray ?? true)
     }).catch((error) => {
       console.error('Failed to load settings:', error)
     })
@@ -50,6 +52,7 @@ function SettingsPage() {
       auto_backup: autoBackup,
       backup_limit: backupLimit,
       confirm_delete: confirmDelete,
+      close_to_tray: closeToTray,
       ...updates,
     }
 
@@ -161,6 +164,32 @@ function SettingsPage() {
             }
             label={t('settings.confirmDelete')}
           />
+        </CardContent>
+      </Card>
+
+      <Card sx={{ mb: 2 }}>
+        <CardContent>
+          <Typography variant="h6" gutterBottom>
+            {t('settings.windowSettings')}
+          </Typography>
+
+          <FormControlLabel
+            control={
+              <Switch
+                checked={closeToTray}
+                onChange={(e) => {
+                  const newValue = e.target.checked
+                  setCloseToTray(newValue)
+                  handleSaveSettings({ close_to_tray: newValue })
+                }}
+              />
+            }
+            label={t('settings.closeToTray')}
+          />
+
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+            {t('settings.closeToTrayHelp')}
+          </Typography>
         </CardContent>
       </Card>
 

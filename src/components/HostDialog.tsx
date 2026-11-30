@@ -16,9 +16,10 @@ import {
   Divider,
   Autocomplete,
 } from '@mui/material'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
+import { ask } from '@tauri-apps/plugin-dialog'
 import type { HostEntry } from '../api/tauri'
 import { scanSshKeys } from '../api/tauri'
 
@@ -62,6 +63,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
 
   const [formData, setFormData] = useState<HostEntry>({
     host: '',
+    comment: '',
     hostname: '',
     user: '',
     port: 22,
@@ -83,12 +85,16 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
     extra_options: {},
   })
 
+  const initialSnapshot = useRef('')
+
   useEffect(() => {
+    let next: HostEntry
+
     if (host) {
-      setFormData({
+      next = {
         ...host,
         port: host.port ?? 22, // 默认22端口
-      })
+      }
       // Detect proxy type from existing config
       if (host.proxy_jump) {
         setProxyType('jump')
@@ -106,7 +112,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
         setProxyType('none')
       }
     } else {
-      setFormData({
+      next = {
         host: prefill?.host ?? '',
         comment: prefill?.comment ?? '',
         hostname: prefill?.hostname ?? '',
@@ -128,12 +134,28 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
         pubkey_accepted_key_types: '',
         host_key_algorithms: '',
         extra_options: {},
-      })
+      }
       setProxyType('none')
       setSocks5Host('')
       setSocks5Port('1080')
     }
+
+    setFormData(next)
+    // 记录初始快照，用于关闭时判断有没有未保存的修改
+    initialSnapshot.current = JSON.stringify(next)
   }, [host, prefill, open])
+
+  // 关闭前确认：有未保存的修改时先问一次，避免误关丢改动
+  const handleRequestClose = async () => {
+    if (JSON.stringify(formData) !== initialSnapshot.current) {
+      const discard = await ask(t('hostDialog.discardConfirm'), {
+        title: t('hostDialog.discardTitle'),
+        kind: 'warning',
+      })
+      if (!discard) return
+    }
+    onClose()
+  }
 
   const handleChange = (field: keyof HostEntry, value: any) => {
     if (field === 'host') {
@@ -208,6 +230,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
     // 清理空字符串和默认值，转换为 null（而非 undefined），这样后端 Option<T> 会是 None
     const cleanedData: HostEntry = {
       host: trimmedHost,
+      comment: formData.comment?.trim() || undefined,
       hostname: trimmedHostname,
       user: trimmedUser,
       port: formData.port === 22 ? undefined : formData.port, // 22 是默认端口，不保存
@@ -251,7 +274,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
   }
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+    <Dialog open={open} onClose={handleRequestClose} maxWidth="md" fullWidth>
       <DialogTitle>{host ? t('hostDialog.titleEdit') : t('hostDialog.titleAdd')}</DialogTitle>
       <DialogContent>
         <Tabs value={tabValue} onChange={(_, v) => setTabValue(v)} sx={{ borderBottom: 1, borderColor: 'divider' }}>
@@ -524,7 +547,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
         </TabPanel>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>{t('hostDialog.cancel')}</Button>
+        <Button onClick={handleRequestClose}>{t('hostDialog.cancel')}</Button>
         <Button
           onClick={handleSubmit}
           variant="contained"

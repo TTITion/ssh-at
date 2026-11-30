@@ -3,10 +3,13 @@ use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub auto_backup: bool,
     pub backup_limit: u32,
     pub confirm_delete: bool,
+    /// 点窗口关闭按钮时最小化到托盘（false = 直接退出）
+    pub close_to_tray: bool,
 }
 
 impl Default for AppSettings {
@@ -15,6 +18,7 @@ impl Default for AppSettings {
             auto_backup: true,
             backup_limit: 10,
             confirm_delete: true,
+            close_to_tray: true,
         }
     }
 }

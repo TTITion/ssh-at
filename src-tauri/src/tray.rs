@@ -27,6 +27,7 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let _tray = TrayIconBuilder::new()
         .icon(icon)
+        .tooltip("SSH-AT — 左键显示/隐藏窗口，右键菜单退出")
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "quit" => {
