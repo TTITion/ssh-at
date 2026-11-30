@@ -1,72 +1,71 @@
 name: Build x86_64 Release
 
+# 只有打 tag（或手动触发）才构建。
+# 以前 main 也在触发列表里，于是「合并 PR」+「打 tag」各编译一次全量 Rust，
+# 一次发版要等两遍 8 分钟的构建。现在合并完全不等，只有 tag 这一次。
 on:
   push:
-    branches:
-      - main
-      - fix/x86_64-build
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: '要发布的 tag（如 v0.1.2）；留空则只构建并上传 artifact，不创建 Release'
+        description: '要发布的 tag（如 v0.1.5）；留空则只构建并上传 artifact，不创建 Release'
         required: false
         type: string
 
 env:
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag || '' }}
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
+    runs-on: windows-latest
 
-    runs-on: ${{ matrix.platform }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 9
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          targets: ${{ matrix.target }}
+          node-version: 22
+          cache: pnpm
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Tauri app (${{ matrix.target }})
-        run: pnpm tauri build --target ${{ matrix.target }} --features custom-protocol
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Locate bundle outputs
-        shell: bash
-        run: |
-          echo "=== bundle dirs ==="
-          find target -type d -name bundle -print 2>/dev/null || true
-          echo "=== msi files ==="
-          find target -type f -name '*.msi' -print 2>/dev/null || true
+      # 依赖没变时直接复用 target/，省掉 2–3 分钟
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ssh-at-release
+
+      # 不加 --target：runner 本身就是 x86_64 Windows，产物直接落在
+      # target/release/bundle/nsis/，不用再处理 target/<triple>/ 这层路径。
+      # 只出 NSIS 安装包（targets 已在 tauri.conf.json 里限定为 nsis），
+      # 不再产出 WiX 的 msi，也就没有那个 _en-US 后缀的文件。
+      - name: Build Tauri app
+        run: pnpm tauri build --features custom-protocol
 
       - name: Generate SHA256 checksums
         shell: bash
         run: |
           set -euo pipefail
-          find target -type f -path '*/release/bundle/msi/*.msi' -print0 |
+          find target/release/bundle/nsis -name '*.exe' -print0 |
             while IFS= read -r -d '' f; do
               sha256sum "$f" > "${f}-sha256sum.txt"
             done
@@ -75,9 +74,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ssh-at-windows-x86_64
-          path: |
-            target/release/bundle/**
-            target/*/release/bundle/**
+          path: target/release/bundle/nsis/*
           if-no-files-found: error
 
       - name: Create or update GitHub Release
@@ -89,33 +86,25 @@ jobs:
           body: |
             ## SSH-AT ${{ env.RELEASE_TAG }}
 
-            本版本把「已知主机」从只读清单做成可管理的页面：修正记录口径，支持删除无用记录，另外补了关闭行为设置和操作提示。
+            > 只提供一个安装包：`SSH-AT_x.y.z_x64-setup.exe`（NSIS）。
+            > 不再产出 msi，安装时若 SmartScreen 提示"未知发布者"，选"更多信息 → 仍要运行"。
 
-            ### 新增
-            - **删除 known_hosts 记录**：在「已知主机」里单行删除或勾选批量删除。写入前自动备份为 `known_hosts.bak-<时间戳>`，备份失败就不写文件。
-            - **按主机聚合**：同一主机的多把密钥合并为一行，`+N` 表示还有几种密钥类型。
-            - **筛选与搜索**：全部 / 未收录 / 已收录三种视图，可按主机、端口或密钥类型搜索。
-            - **窗口行为设置**：可选择点关闭按钮时「最小化到托盘」还是「直接退出应用」。
-            - **操作提示**：添加 / 保存 / 删除主机后给出结果提示，失败时显示具体原因。
+            ### 本次改动
 
-            ### 修复
-            - 「记录数」原先显示的是唯一主机数（12），与文件里的实际记录条数（17）对不上；现在同时显示「主机」与「密钥记录」，并区分已收录 / 未收录 / 哈希 / 无效行。
-            - 编辑主机时会丢掉备注字段，已修复。
-            - 主机对话框有未保存修改时关闭会先确认，不再直接丢弃。
-            - 主机列表里遗留的调试日志已清理。
+            <!-- 发版前把这一段换成真正的改动说明，否则会沿用上一版内容 -->
 
             ### 隐私说明
-            应用不包含遥测、崩溃上报、更新检查或任何上传行为；运行期不发起外部网络请求。known_hosts 只读写本机 `~/.ssh/known_hosts`。
+            应用不包含遥测、崩溃上报、更新检查或任何上传行为；运行期不发起外部网络请求。
 
             ### 已知限制
-            - 产物**未做代码签名**，Windows SmartScreen 会提示"未知发布者"，可选择"仍要运行"。
-            - 哈希形式的记录（`|1|...`）无法反解主机名，只统计数量，也不会被删除操作影响。
-            - 删除只影响本机 `known_hosts`，不会改动 SSH 配置里的 Host。
-            - `IdentityFile` 指向 `~/.ssh`、`~/.ssh-at/creds` 之外的密钥，无法在本版本中删除 / 复制公钥 / 取指纹。
+            - 产物**未做代码签名**，Windows SmartScreen 会提示"未知发布者"。
+            - known_hosts 中哈希形式的记录（`|1|...`）无法反解主机名，只统计数量，也不会被删除操作影响。
+            - 删除 known_hosts 记录只影响本机 `~/.ssh/known_hosts`，不会改动 SSH 配置里的 Host。
+            - `IdentityFile` 指向 `~/.ssh`、`~/.ssh-at/creds` 之外的密钥，无法删除 / 复制公钥 / 取指纹。
           draft: false
           prerelease: false
           files: |
-            target/release/bundle/**/*
-            target/*/release/bundle/**/*
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

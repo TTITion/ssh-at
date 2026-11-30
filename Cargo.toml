@@ -8,8 +8,12 @@ resolver = "2"
 
 [profile.release]
 panic = "abort"
-codegen-units = 1
-lto = "fat"
+# 构建速度 vs 体积：原来是 codegen-units = 1 + lto = "fat"（单线程全量重优化，
+# 是 8 分钟构建里最大的一块）。改成 thin + 16 段后可并行，实测总时长明显下降，
+# 代价只是二进制稍微大一点（对一个 2~3 MB 的安装包无所谓）。
+# 想换回最小体积：把下面两行改回 codegen-units = 1 / lto = "fat" 即可。
+codegen-units = 16
+lto = "thin"
 opt-level = "z"
 strip = true
 overflow-checks = false
