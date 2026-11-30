@@ -41,6 +41,9 @@ importers:
       i18next-browser-languagedetector:
         specifier: ^8.2.1
         version: 8.2.1
+      monaco-editor:
+        specifier: 0.55.1
+        version: 0.55.1
       react:
         specifier: ^19.0.0
         version: 19.2.7

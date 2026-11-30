@@ -1,121 +1,73 @@
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use super::{SshConfig, HostEntry};
 
-/// Simple line-by-line parser that doesn't use pest
+/// Simple line-by-line parser that doesn't use pest.
+///
+/// This parser must only interpret the text it is given: it deliberately does
+/// not follow `Include` directives, because those paths can be supplied by the
+/// frontend and would otherwise allow arbitrary local file reads.
 pub fn parse_ssh_config(content: &str) -> Result<SshConfig> {
-    let mut visited_files = HashSet::new();
-    let mut configs_to_merge = Vec::new();
-    let mut files_to_process = vec![(content.to_string(), 0)];
-
-    while let Some((current_content, depth)) = files_to_process.pop() {
-        if depth > 10 {
-            anyhow::bail!("Include depth limit exceeded (max 10)");
-        }
-
-        let mut config = SshConfig {
-            hosts: Vec::new(),
-            global_options: HashMap::new(),
-        };
-
-        let mut current_host: Option<HostEntry> = None;
-        let mut includes_to_process: Vec<PathBuf> = Vec::new();
-
-        for line in current_content.lines() {
-            let trimmed = line.trim();
-
-            // Skip empty lines and comments
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-
-            // Split on whitespace
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.is_empty() {
-                continue;
-            }
-
-            let key = parts[0];
-            let value = if parts.len() > 1 {
-                parts[1..].join(" ")
-            } else {
-                continue;
-            };
-
-            // Check if it's a Host entry
-            if key.eq_ignore_ascii_case("Host") {
-                // Save previous host if exists
-                if let Some(host) = current_host.take() {
-                    config.hosts.push(host);
-                }
-                current_host = Some(HostEntry::new(value));
-                continue;
-            }
-
-            // Check if it's an Include directive
-            if key.eq_ignore_ascii_case("Include") {
-                let include_path = expand_tilde(&value);
-                includes_to_process.push(include_path);
-                continue;
-            }
-
-            // It's an option
-            if let Some(ref mut host) = current_host {
-                // Host-specific option
-                apply_option_to_host(host, key, &value);
-            } else {
-                // Global option
-                config.global_options.insert(key.to_string(), value);
-            }
-        }
-
-        // Save last host if exists
-        if let Some(host) = current_host {
-            config.hosts.push(host);
-        }
-
-        configs_to_merge.push(config);
-
-        // Process includes
-        for include_path in includes_to_process {
-            if visited_files.contains(&include_path) {
-                continue;
-            }
-
-            if !include_path.exists() {
-                continue;
-            }
-
-            visited_files.insert(include_path.clone());
-
-            if let Ok(include_content) = std::fs::read_to_string(&include_path) {
-                files_to_process.push((include_content, depth + 1));
-            }
-        }
-    }
-
-    // Merge all configs
-    let mut final_config = SshConfig {
+    let mut config = SshConfig {
         hosts: Vec::new(),
         global_options: HashMap::new(),
     };
+    let mut current_host: Option<HostEntry> = None;
 
-    for config in configs_to_merge {
-        final_config.hosts.extend(config.hosts);
-        final_config.global_options.extend(config.global_options);
-    }
+    for line in content.lines() {
+        let trimmed = line.trim();
 
-    Ok(final_config)
-}
+        // Skip empty lines and comments
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
 
-fn expand_tilde(path: &str) -> PathBuf {
-    if let Some(stripped) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(stripped);
+        // Split on whitespace
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.is_empty() {
+            continue;
+        }
+
+        let key = parts[0];
+        let value = if parts.len() > 1 {
+            parts[1..].join(" ")
+        } else {
+            continue;
+        };
+
+        // Check if it's a Host entry
+        if key.eq_ignore_ascii_case("Host") {
+            // Save previous host if exists
+            if let Some(host) = current_host.take() {
+                config.hosts.push(host);
+            }
+            current_host = Some(HostEntry::new(value));
+            continue;
+        }
+
+        // Include directives are intentionally ignored. Never read files that
+        // are referenced by user-supplied configuration text.
+        if key.eq_ignore_ascii_case("Include") {
+            continue;
+        }
+
+        // It's an option
+        if let Some(ref mut host) = current_host {
+            // Host-specific option
+            apply_option_to_host(host, key, &value);
+        } else {
+            // Global option
+            config.global_options.insert(key.to_string(), value);
         }
     }
-    PathBuf::from(path)
+
+    // Save last host if exists
+    if let Some(host) = current_host {
+        config.hosts.push(host);
+    }
+
+    Ok(config)
 }
 
 fn apply_option_to_host(host: &mut HostEntry, key: &str, value: &str) {

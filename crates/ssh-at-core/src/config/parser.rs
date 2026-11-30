@@ -1,7 +1,7 @@
 use pest::Parser;
 use pest_derive::Parser;
 use anyhow::{Result, Context};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use super::{SshConfig, HostEntry};
 
@@ -9,135 +9,75 @@ use super::{SshConfig, HostEntry};
 #[grammar = "config/ssh.pest"]
 struct SshConfigParser;
 
-/// Parse SSH config file content with Include support
+/// Parse SSH config file content.
+///
+/// Include directives are intentionally ignored: parsing must never read
+/// arbitrary local files referenced by user-supplied config text.
 pub fn parse_ssh_config(content: &str) -> Result<SshConfig> {
     eprintln!("[PARSER] Starting parse, content size: {} bytes", content.len());
 
-    let mut visited_files = HashSet::new();
-    let mut configs_to_merge = Vec::new();
-    let mut files_to_process = vec![(content.to_string(), 0)]; // (content, depth)
+    let pairs = SshConfigParser::parse(Rule::config, content)
+        .context("Failed to parse SSH config")?;
 
-    // Iterative processing instead of recursion
-    while let Some((current_content, depth)) = files_to_process.pop() {
-        eprintln!("[PARSER] Processing depth {}: {} bytes", depth, current_content.len());
-
-        if depth > 10 {
-            anyhow::bail!("Include depth limit exceeded (max 10)");
-        }
-
-        let pairs = SshConfigParser::parse(Rule::config, &current_content)
-            .context("Failed to parse SSH config")?;
-
-        let mut config = SshConfig {
-            hosts: Vec::new(),
-            global_options: HashMap::new(),
-        };
-
-        let mut current_host: Option<HostEntry> = None;
-        let mut includes_to_process: Vec<PathBuf> = Vec::new();
-
-        for pair in pairs {
-            if pair.as_rule() == Rule::config {
-                for line in pair.into_inner() {
-                    match line.as_rule() {
-                        Rule::line => {
-                            if let Some(inner) = line.into_inner().next() {
-                                match inner.as_rule() {
-                                    Rule::host_entry => {
-                                        if let Some(host) = current_host.take() {
-                                            config.hosts.push(host);
-                                        }
-                                        let mut inner_pairs = inner.into_inner();
-                                        if let Some(pattern) = inner_pairs.next() {
-                                            let host_name = pattern.as_str().trim().to_string();
-                                            current_host = Some(HostEntry::new(host_name));
-                                        }
-                                    }
-                                    Rule::global_option => {
-                                        let mut inner_pairs = inner.into_inner();
-                                        let key = inner_pairs.next().map(|p| p.as_str().to_string());
-                                        let value = inner_pairs.next().map(|p| p.as_str().trim().to_string());
-
-                                        if let (Some(key), Some(value)) = (key, value) {
-                                            if key.to_lowercase() == "include" {
-                                                let include_path = expand_tilde(&value);
-                                                includes_to_process.push(include_path);
-                                            } else if let Some(ref mut host) = current_host {
-                                                apply_option_to_host(host, &key, &value);
-                                            } else {
-                                                config.global_options.insert(key, value);
-                                            }
-                                        }
-                                    }
-                                    Rule::comment_line => {}
-                                    _ => {}
-                                }
-                            }
-                        }
-                        Rule::EOI => {}
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        if let Some(host) = current_host {
-            config.hosts.push(host);
-        }
-
-        configs_to_merge.push(config);
-
-        // Queue includes for processing
-        for include_path in includes_to_process {
-            eprintln!("[PARSER] Found Include: {:?}", include_path);
-
-            if visited_files.contains(&include_path) {
-                eprintln!("[PARSER] Skipping already visited: {:?}", include_path);
-                continue;
-            }
-
-            if !include_path.exists() {
-                eprintln!("[PARSER] Include file not found: {:?}", include_path);
-                continue;
-            }
-
-            visited_files.insert(include_path.clone());
-
-            match std::fs::read_to_string(&include_path) {
-                Ok(include_content) => {
-                    eprintln!("[PARSER] Queuing Include file: {} bytes", include_content.len());
-                    files_to_process.push((include_content, depth + 1));
-                }
-                Err(e) => {
-                    eprintln!("[PARSER] Failed to read Include: {:?}", e);
-                }
-            }
-        }
-    }
-
-    // Merge all configs
-    let mut final_config = SshConfig {
+    let mut config = SshConfig {
         hosts: Vec::new(),
         global_options: HashMap::new(),
     };
 
-    for config in configs_to_merge {
-        final_config.hosts.extend(config.hosts);
-        final_config.global_options.extend(config.global_options);
-    }
+    let mut current_host: Option<HostEntry> = None;
 
-    eprintln!("[PARSER] Parse completed: {} hosts", final_config.hosts.len());
-    Ok(final_config)
-}
+    for pair in pairs {
+        if pair.as_rule() == Rule::config {
+            for line in pair.into_inner() {
+                match line.as_rule() {
+                    Rule::line => {
+                        if let Some(inner) = line.into_inner().next() {
+                            match inner.as_rule() {
+                                Rule::host_entry => {
+                                    if let Some(host) = current_host.take() {
+                                        config.hosts.push(host);
+                                    }
+                                    let mut inner_pairs = inner.into_inner();
+                                    if let Some(pattern) = inner_pairs.next() {
+                                        let host_name = pattern.as_str().trim().to_string();
+                                        current_host = Some(HostEntry::new(host_name));
+                                    }
+                                }
+                                Rule::global_option => {
+                                    let mut inner_pairs = inner.into_inner();
+                                    let key = inner_pairs.next().map(|p| p.as_str().to_string());
+                                    let value = inner_pairs.next().map(|p| p.as_str().trim().to_string());
 
-/// Expand tilde (~) in file paths
-fn expand_tilde(path: &str) -> PathBuf {
-    if let Some(stripped) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(stripped);
+                                    if let (Some(key), Some(value)) = (key, value) {
+                                        // Never follow Include paths supplied in config text.
+                                        if key.eq_ignore_ascii_case("include") {
+                                            continue;
+                                        }
+                                        if let Some(ref mut host) = current_host {
+                                            apply_option_to_host(host, &key, &value);
+                                        } else {
+                                            config.global_options.insert(key, value);
+                                        }
+                                    }
+                                }
+                                Rule::comment_line => {}
+                                _ => {}
+                            }
+                        }
+                    }
+                    Rule::EOI => {}
+                    _ => {}
+                }
+            }
         }
     }
-    PathBuf::from(path)
+
+    if let Some(host) = current_host {
+        config.hosts.push(host);
+    }
+
+    eprintln!("[PARSER] Parse completed: {} hosts", config.hosts.len());
+    Ok(config)
 }
 
 /// Apply parsed option to host entry

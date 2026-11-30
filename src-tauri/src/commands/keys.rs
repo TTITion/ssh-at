@@ -1,4 +1,39 @@
 use ssh_at_core::keys::{KeyInfo, KeyType};
+use std::path::PathBuf;
+
+/// Resolve a user-supplied key path and ensure it stays inside one of the
+/// application's own key directories. Symlinks are resolved first, so a link
+/// pointing outside the allowlist is rejected.
+fn validate_key_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err("Key path cannot be empty".to_string());
+    }
+
+    let candidate = std::fs::canonicalize(raw)
+        .map_err(|e| format!("Invalid key path: {}", e))?;
+
+    let home = dirs::home_dir()
+        .ok_or_else(|| "Failed to get home directory".to_string())?;
+
+    let allowed_roots = [home.join(".ssh"), home.join(".ssh-at").join("creds")];
+    let allowed = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canonical| candidate.starts_with(canonical))
+            .unwrap_or(false)
+    });
+
+    if !allowed {
+        return Err("Key path must be inside ~/.ssh or ~/.ssh-at/creds".to_string());
+    }
+
+    Ok(candidate)
+}
+
+fn public_key_path_for(private_key: &std::path::Path) -> PathBuf {
+    let mut value = private_key.as_os_str().to_os_string();
+    value.push(".pub");
+    PathBuf::from(value)
+}
 
 #[tauri::command]
 pub async fn scan_ssh_keys() -> Result<Vec<KeyInfo>, String> {
@@ -34,7 +69,8 @@ pub async fn scan_ssh_keys() -> Result<Vec<KeyInfo>, String> {
 
 #[tauri::command]
 pub async fn get_key_fingerprint(path: String) -> Result<String, String> {
-    ssh_at_core::keys::get_fingerprint(&path)
+    let validated = validate_key_path(&path)?;
+    ssh_at_core::keys::get_fingerprint(&validated.to_string_lossy())
         .await
         .map_err(|e| e.to_string())
 }
@@ -95,28 +131,31 @@ pub async fn delete_ssh_key(path: String) -> Result<(), String> {
     eprintln!("[COMMAND] delete_ssh_key called");
     eprintln!("[COMMAND]   path: {}", path);
 
-    // Validate path exists and is a file
-    let private_key_path = std::path::Path::new(&path);
-    if !private_key_path.exists() {
-        return Err(format!("Private key not found: {}", path));
-    }
+    // Resolve symlinks and reject anything outside the application key directories.
+    let private_key_path = validate_key_path(&path)?;
     if !private_key_path.is_file() {
         return Err(format!("Path is not a file: {}", path));
     }
 
+    let public_key_path = public_key_path_for(&private_key_path);
+    let validated_public_key_path = if public_key_path.exists() {
+        Some(validate_key_path(&public_key_path.to_string_lossy())?)
+    } else {
+        None
+    };
+
     // Delete private key
-    std::fs::remove_file(private_key_path)
+    std::fs::remove_file(&private_key_path)
         .map_err(|e| format!("Failed to delete private key {}: {}", path, e))?;
-    eprintln!("[COMMAND]   Deleted private key: {}", path);
+    eprintln!("[COMMAND]   Deleted private key: {}", private_key_path.display());
 
     // Delete public key if exists
-    let public_key_path = format!("{}.pub", path);
-    if std::path::Path::new(&public_key_path).exists() {
+    if let Some(public_key_path) = validated_public_key_path {
         std::fs::remove_file(&public_key_path)
-            .map_err(|e| format!("Failed to delete public key {}: {}", public_key_path, e))?;
-        eprintln!("[COMMAND]   Deleted public key: {}", public_key_path);
+            .map_err(|e| format!("Failed to delete public key {}: {}", public_key_path.display(), e))?;
+        eprintln!("[COMMAND]   Deleted public key: {}", public_key_path.display());
     } else {
-        eprintln!("[COMMAND]   Public key not found (skipped): {}", public_key_path);
+        eprintln!("[COMMAND]   Public key not found (skipped)");
     }
 
     eprintln!("[COMMAND] delete_ssh_key succeeded");
@@ -125,13 +164,10 @@ pub async fn delete_ssh_key(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn read_public_key(private_key_path: String) -> Result<String, String> {
-    let public_key_path = format!("{}.pub", private_key_path);
-    let path = std::path::Path::new(&public_key_path);
+    let private_key = validate_key_path(&private_key_path)?;
+    let public_key_path = public_key_path_for(&private_key);
+    let validated = validate_key_path(&public_key_path.to_string_lossy())?;
 
-    if !path.exists() {
-        return Err(format!("Public key not found: {}", public_key_path));
-    }
-
-    std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read public key {}: {}", public_key_path, e))
+    std::fs::read_to_string(&validated)
+        .map_err(|e| format!("Failed to read public key {}: {}", validated.display(), e))
 }
