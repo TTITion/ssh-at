@@ -3,6 +3,7 @@ name: Build x86_64 Release
 on:
   push:
     branches:
+      - main
       - fix/x86_64-build
     tags:
       - 'v*'
@@ -85,7 +86,32 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: SSH-AT ${{ env.RELEASE_TAG }}
-          body: 'See the assets to download this version and install.'
+          body: |
+            ## SSH-AT ${{ env.RELEASE_TAG }}
+
+            本版本聚焦**安全加固**与**完全离线运行**，功能与 UI 未做改动。
+
+            ### 安全修复
+            - **密钥操作路径白名单**：`get_key_fingerprint` / `delete_ssh_key` / `read_public_key` 现在只允许操作 `~/.ssh` 与 `~/.ssh-at/creds` 下的真实路径。先 `canonicalize` 再做组件级边界判断，拒绝符号链接与 `../` 逃逸，避免前端通过 IPC 传入任意路径读取或删除文件。
+            - **禁用 SSH config 的 `Include` 展开**：`simple_parser` 与 pest `parser` 两处实现均不再读取被包含的本地文件，`parse_ssh_config` 只解析传入文本，消除"解析配置即可读取任意文件并回传"的链路。
+            - **启用严格 CSP**：`tauri.conf.json` 中 `csp` 由 `null` 改为显式策略（`default-src 'self' customprotocol: asset:`、`connect-src ipc: http://ipc.localhost`、`worker-src 'self' blob:` 等），阻止 WebView 加载任何远程脚本。
+
+            ### 前端
+            - Monaco 编辑器改为**本地打包**，不再从 `cdn.jsdelivr.net` 拉取脚本。
+            - 只保留通用 **editor worker**，移除 json / css / html / typescript 四个语言 worker 及其语言服务（其中 ts.worker 单文件约 6.7 MB）。前端产物由约 15 MB 降至约 4.7 MB。
+
+            ### 构建与发布
+            - 发布工作流改为 **Windows x86_64**（`x86_64-pc-windows-msvc`）单平台，产物为 `.msi` 安装包并附带 SHA256 校验文件。
+            - 前端依赖改用 `pnpm install --frozen-lockfile`，产物可复现。
+            - 修正 bundle 路径：本仓库根目录是 Cargo workspace，产物位于根 `target/<triple>/release/bundle/`。
+
+            ### 隐私说明
+            应用不包含遥测、崩溃上报、更新检查或任何上传行为；运行期不发起外部网络请求。
+
+            ### 已知限制
+            - 产物**未做代码签名**，Windows SmartScreen 会提示"未知发布者"，可选择"仍要运行"。
+            - `IdentityFile` 指向 `~/.ssh`、`~/.ssh-at/creds` 之外的密钥，无法在本版本中删除 / 复制公钥 / 取指纹。
+            - `Include` 指令不再展开，被包含文件中的 Host 不会出现在列表里（与原有保存行为一致）。
           draft: false
           prerelease: false
           files: |
