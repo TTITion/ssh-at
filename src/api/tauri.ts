@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core'
 // Full version matching Rust backend HostEntry
 export interface HostEntry {
   host: string
+  /** Host 行尾的 # 注释，单独保存 */
+  comment?: string
   hostname?: string
   user?: string
   port?: number
@@ -103,6 +105,27 @@ export const deleteSshKey = (path: string): Promise<void> =>
 export const readPublicKey = (privateKeyPath: string): Promise<string> =>
   invoke('read_public_key', { privateKeyPath })
 
+// known_hosts operations（只读 ~/.ssh/known_hosts，不接受路径参数）
+export interface KnownHostEntry {
+  pattern: string
+  host: string
+  port: number
+  key_type: string
+  marker: string | null
+  matched_host: string | null
+}
+
+export interface KnownHostsReport {
+  path: string
+  exists: boolean
+  entries: KnownHostEntry[]
+  hashed_count: number
+  skipped_count: number
+}
+
+export const listKnownHosts = (): Promise<KnownHostsReport> =>
+  invoke('list_known_hosts')
+
 // Backup operations
 export const listBackups = (): Promise<BackupInfo[]> =>
   invoke('list_backups')
@@ -124,6 +147,13 @@ export const deleteBackup = async (backupId: number): Promise<void> => {
 // System operations
 export const openConfigDir = (): Promise<void> =>
   invoke('open_config_dir')
+
+export const getAppVersion = (): Promise<string> =>
+  invoke('app_version')
+
+// 让原生窗口标题栏跟随应用主题；'system' 表示交回系统
+export const setWindowTheme = (mode: 'light' | 'dark' | 'system'): Promise<void> =>
+  invoke('set_window_theme', { mode })
 
 // Settings operations
 export interface AppSettings {

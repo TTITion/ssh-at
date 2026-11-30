@@ -72,13 +72,18 @@
     "tableUser": "用户",
     "tablePort": "端口",
     "tableProxy": "代理",
+    "tableTrust": "信任状态",
     "tableActions": "操作",
     "loading": "加载中...",
     "noHostsFound": "未找到主机",
     "noHostsConfigured": "未配置主机",
     "deleteConfirm": "确认删除主机 \"{{hostName}}\"？",
     "proxyJump": "跳板代理",
-    "proxyCommand": "命令代理"
+    "proxyCommand": "命令代理",
+    "knownHosts": "已知主机",
+    "trustSeen": "已见",
+    "trustMissing": "未见",
+    "trustUnavailable": "—"
   },
   "keys": {
     "title": "SSH 密钥",
@@ -129,6 +134,8 @@
     "tabAdvanced": "高级",
     "fieldHost": "主机",
     "fieldHostHelper": "此主机的别名",
+    "fieldComment": "备注",
+    "fieldCommentHelper": "Host 行尾的 # 注释，保存时写回配置文件",
     "fieldHostname": "主机名",
     "fieldHostnameHelper": "IP 地址或域名",
     "fieldPort": "端口",
@@ -189,5 +196,25 @@
     "cancel": "取消",
     "generate": "生成",
     "generating": "生成中..."
+  },
+  "knownHosts": {
+    "title": "已知主机（known_hosts）",
+    "description": "列出 ~/.ssh/known_hosts 中已有主机密钥、但当前配置里还没有对应主机的记录。",
+    "pathUnknown": "（无法定位已知主机文件）",
+    "fileMissing": "未找到 ~/.ssh/known_hosts。用 SSH 连接过任意主机后会自动生成。",
+    "total": "记录",
+    "unmatched": "未收录",
+    "hashed": "哈希条目",
+    "skipped": "已跳过",
+    "hashedHint": "哈希形式的记录（|1|...）无法反推主机名，只能显示数量。",
+    "colHost": "主机地址",
+    "colPort": "端口",
+    "colKeyType": "密钥类型",
+    "colMarker": "标记",
+    "empty": "全部记录都已在主机列表中",
+    "emptyUnavailable": "暂无可导入的记录",
+    "addHint": "选一条记录，再用它预填「添加主机」对话框。",
+    "close": "关闭",
+    "addAsHost": "添加为 Host"
   }
 }

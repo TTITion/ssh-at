@@ -25,6 +25,8 @@ import { scanSshKeys } from '../api/tauri'
 interface HostDialogProps {
   open: boolean
   host?: HostEntry
+  /** 新建时的预填值（例如从 known_hosts 未收录记录导入），不影响「编辑」语义 */
+  prefill?: HostEntry
   onClose: () => void
   onSave: (host: HostEntry) => void
 }
@@ -44,7 +46,7 @@ function TabPanel(props: TabPanelProps) {
   )
 }
 
-function HostDialog({ open, host, onClose, onSave }: HostDialogProps) {
+function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
   const [tabValue, setTabValue] = useState(0)
   const [proxyType, setProxyType] = useState<'none' | 'jump' | 'socks5' | 'custom'>('none')
   const [socks5Host, setSocks5Host] = useState('')
@@ -105,13 +107,14 @@ function HostDialog({ open, host, onClose, onSave }: HostDialogProps) {
       }
     } else {
       setFormData({
-        host: '',
-        hostname: '',
-        user: '',
-        port: 22,
-        identity_file: '',
-        proxy_jump: '',
-        proxy_command: '',
+        host: prefill?.host ?? '',
+        comment: prefill?.comment ?? '',
+        hostname: prefill?.hostname ?? '',
+        user: prefill?.user ?? '',
+        port: prefill?.port ?? 22,
+        identity_file: prefill?.identity_file ?? '',
+        proxy_jump: prefill?.proxy_jump ?? '',
+        proxy_command: prefill?.proxy_command ?? '',
         forward_agent: undefined,
         strict_host_key_checking: undefined,
         server_alive_interval: undefined,
@@ -130,7 +133,7 @@ function HostDialog({ open, host, onClose, onSave }: HostDialogProps) {
       setSocks5Host('')
       setSocks5Port('1080')
     }
-  }, [host, open])
+  }, [host, prefill, open])
 
   const handleChange = (field: keyof HostEntry, value: any) => {
     if (field === 'host') {
@@ -267,6 +270,21 @@ function HostDialog({ open, host, onClose, onSave }: HostDialogProps) {
                 value={formData.host}
                 onChange={(e) => handleChange('host', e.target.value)}
                 helperText={t('hostDialog.fieldHostHelper') + ' (空格会被自动移除)'}
+                inputProps={{
+                  autoCapitalize: 'none',
+                  autoCorrect: 'off',
+                  spellCheck: false
+                }}
+              />
+            </Grid>
+
+            <Grid item xs={12}>
+              <TextField
+                fullWidth
+                label={t('hostDialog.fieldComment')}
+                value={formData.comment || ''}
+                onChange={(e) => handleChange('comment', e.target.value)}
+                helperText={t('hostDialog.fieldCommentHelper')}
                 inputProps={{
                   autoCapitalize: 'none',
                   autoCorrect: 'off',

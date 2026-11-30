@@ -16,14 +16,22 @@ import {
 import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useThemeMode } from '../contexts/ThemeContext'
-import { openConfigDir, loadSettings, saveSettings, type AppSettings } from '../api/tauri'
+import { openConfigDir, getAppVersion, loadSettings, saveSettings, type AppSettings } from '../api/tauri'
 
 function SettingsPage() {
   const [autoBackup, setAutoBackup] = useState(true)
   const [backupLimit, setBackupLimit] = useState(10)
   const [confirmDelete, setConfirmDelete] = useState(true)
+  const [version, setVersion] = useState('—')
   const { themeMode, setThemeMode } = useThemeMode()
   const { t, i18n } = useTranslation()
+
+  // 版本号取安装包真实版本，不再硬编码
+  useEffect(() => {
+    getAppVersion().then(setVersion).catch((error) => {
+      console.error('Failed to read app version:', error)
+    })
+  }, [])
 
   // 加载设置
   useEffect(() => {
@@ -167,7 +175,7 @@ function SettingsPage() {
           </Typography>
 
           <Typography variant="body2" color="text.secondary" paragraph>
-            {t('settings.version')}: 0.1.0
+            {t('settings.version')}: {version}
           </Typography>
 
           <Divider sx={{ my: 2 }} />

@@ -324,7 +324,12 @@ pub fn serialize_ssh_config(config: &SshConfig) -> Result<String> {
 
     // Write host entries
     for host in &config.hosts {
-        output.push_str(&format!("Host {}\n", host.host));
+        match host.comment.as_deref().map(str::trim) {
+            Some(comment) if !comment.is_empty() => {
+                output.push_str(&format!("Host {}  # {}\n", host.host, comment));
+            }
+            _ => output.push_str(&format!("Host {}\n", host.host)),
+        }
 
         if let Some(ref hostname) = host.hostname {
             output.push_str(&format!("  HostName {}\n", hostname));
@@ -401,6 +406,7 @@ mod tests {
     fn create_test_host(name: &str) -> HostEntry {
         HostEntry {
             host: name.to_string(),
+            comment: None,
             hostname: Some("example.com".to_string()),
             user: Some("testuser".to_string()),
             port: Some(22),
@@ -444,9 +450,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_comment_roundtrip() {
+        let mut host = create_test_host("commented");
+        host.comment = Some("生产环境，勿动".to_string());
+
+        let config = SshConfig {
+            hosts: vec![host],
+            global_options: HashMap::new(),
+        };
+
+        let serialized = serialize_ssh_config(&config).unwrap();
+        let parsed = parse_ssh_config(&serialized).unwrap();
+
+        assert_eq!(parsed.hosts[0].host, "commented");
+        assert_eq!(parsed.hosts[0].comment.as_deref(), Some("生产环境，勿动"));
+    }
+
+    #[tokio::test]
     async fn test_serialize_all_fields() {
         let host = HostEntry {
             host: "full".to_string(),
+            comment: Some("这是备注".to_string()),
             hostname: Some("full.com".to_string()),
             user: Some("admin".to_string()),
             port: Some(2222),
@@ -480,6 +504,7 @@ mod tests {
         let serialized = serialize_ssh_config(&config).unwrap();
 
         assert!(serialized.contains("Host full"));
+        assert!(serialized.contains("Host full  # 这是备注"));
         assert!(serialized.contains("HostName full.com"));
         assert!(serialized.contains("User admin"));
         assert!(serialized.contains("Port 2222"));
