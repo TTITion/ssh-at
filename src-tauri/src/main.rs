@@ -5,7 +5,7 @@
 mod commands;
 mod tray;
 
-use commands::{config, keys, backup, system, settings};
+use commands::{config, keys, backup, system, settings, known_hosts};
 use tauri::Manager;
 
 #[cfg(target_os = "macos")]
@@ -69,6 +69,9 @@ fn main() {
             backup::restore_backup,
             backup::delete_backup,
             system::open_config_dir,
+            system::app_version,
+            system::set_window_theme,
+            known_hosts::list_known_hosts,
             settings::load_settings,
             settings::save_settings,
         ])

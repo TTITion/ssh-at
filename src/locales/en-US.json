@@ -72,13 +72,18 @@
     "tableUser": "User",
     "tablePort": "Port",
     "tableProxy": "Proxy",
+    "tableTrust": "Trust",
     "tableActions": "Actions",
     "loading": "Loading...",
     "noHostsFound": "No hosts found",
     "noHostsConfigured": "No hosts configured",
     "deleteConfirm": "Delete host \"{{hostName}}\"?",
     "proxyJump": "ProxyJump",
-    "proxyCommand": "ProxyCommand"
+    "proxyCommand": "ProxyCommand",
+    "knownHosts": "Known Hosts",
+    "trustSeen": "Seen",
+    "trustMissing": "Not seen",
+    "trustUnavailable": "—"
   },
   "keys": {
     "title": "SSH Keys",
@@ -129,6 +134,8 @@
     "tabAdvanced": "Advanced",
     "fieldHost": "Host",
     "fieldHostHelper": "Alias name for this host",
+    "fieldComment": "Note",
+    "fieldCommentHelper": "Trailing # comment on the Host line, written back on save",
     "fieldHostname": "Hostname",
     "fieldHostnameHelper": "IP address or domain name",
     "fieldPort": "Port",
@@ -189,5 +196,25 @@
     "cancel": "Cancel",
     "generate": "Generate",
     "generating": "Generating..."
+  },
+  "knownHosts": {
+    "title": "Known Hosts (known_hosts)",
+    "description": "Hosts that already have a key in ~/.ssh/known_hosts but no matching entry in your SSH config.",
+    "pathUnknown": "(known hosts file not located)",
+    "fileMissing": "~/.ssh/known_hosts not found. It is created the first time you connect to a host.",
+    "total": "Records",
+    "unmatched": "Not in config",
+    "hashed": "Hashed",
+    "skipped": "Skipped",
+    "hashedHint": "Hashed entries (|1|...) cannot be reversed into host names; only the count is shown.",
+    "colHost": "Host",
+    "colPort": "Port",
+    "colKeyType": "Key type",
+    "colMarker": "Marker",
+    "empty": "Every record already exists in the host list",
+    "emptyUnavailable": "Nothing to import",
+    "addHint": "Select one record to prefill the \"Add Host\" dialog.",
+    "close": "Close",
+    "addAsHost": "Add as Host"
   }
 }

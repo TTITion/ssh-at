@@ -53,6 +53,9 @@ where
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostEntry {
     pub host: String,
+    /// `Host` 行尾的 `#` 注释，单独保存，不进主机名
+    #[serde(default)]
+    pub comment: Option<String>,
     pub hostname: Option<String>,
     pub user: Option<String>,
     pub port: Option<u16>,
@@ -79,6 +82,7 @@ impl HostEntry {
     pub fn new(host: String) -> Self {
         Self {
             host,
+            comment: None,
             hostname: None,
             user: None,
             port: None,

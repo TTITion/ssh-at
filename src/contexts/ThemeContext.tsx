@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
 import { PaletteMode } from '@mui/material'
+import { setWindowTheme } from '../api/tauri'
 
 type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -55,6 +56,14 @@ export const ThemeContextProvider = ({ children }: ThemeContextProviderProps) =>
       setMode(themeMode as PaletteMode)
     }
   }, [themeMode])
+
+  // 同步原生窗口标题栏与浏览器控件配色，避免深色界面顶着一条白色标题栏
+  useEffect(() => {
+    document.documentElement.style.colorScheme = mode
+    setWindowTheme(mode).catch((error) => {
+      console.warn('[ThemeContext] setWindowTheme failed:', error)
+    })
+  }, [mode])
 
   const toggleTheme = () => {
     if (themeMode === 'system') {

@@ -14,18 +14,21 @@ import {
   Typography,
   Chip,
 } from '@mui/material'
-import { Add, Edit, Delete, Search, Refresh } from '@mui/icons-material'
-import { useState } from 'react'
+import { Add, Edit, Delete, Search, Refresh, Dns } from '@mui/icons-material'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { loadSshConfig, deleteHost, addHost, updateHost, loadSettings, type HostEntry } from '../api/tauri'
+import { loadSshConfig, deleteHost, addHost, updateHost, loadSettings, listKnownHosts, type HostEntry, type KnownHostEntry } from '../api/tauri'
 import { ask } from '@tauri-apps/plugin-dialog'
 import HostDialog from '../components/HostDialog'
+import KnownHostsDialog from '../components/KnownHostsDialog'
 
 function HostsPage() {
   console.log('[HostsPage] 🟢 Component mounted/re-rendered')
   const [searchQuery, setSearchQuery] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [knownHostsOpen, setKnownHostsOpen] = useState(false)
   const [editingHost, setEditingHost] = useState<HostEntry | undefined>()
+  const [prefilledHost, setPrefilledHost] = useState<HostEntry | undefined>()
   const queryClient = useQueryClient()
   const { t } = useTranslation()
 
@@ -34,6 +37,22 @@ function HostsPage() {
     queryFn: loadSshConfig,
     enabled: true, // Re-enabled after fixing stack overflow
   })
+
+  const { data: knownHosts, isLoading: knownHostsLoading } = useQuery({
+    queryKey: ['knownHosts'],
+    queryFn: listKnownHosts,
+  })
+
+  // known_hosts 里已出现过的主机别名（说明这台机器至少连过一次）
+  const trustedHosts = useMemo(() => {
+    const set = new Set<string>()
+    knownHosts?.entries.forEach((entry) => {
+      if (entry.matched_host) {
+        set.add(entry.matched_host)
+      }
+    })
+    return set
+  }, [knownHosts])
 
   // Temporarily disable auto-fetch to debug
   // useEffect(() => {
@@ -127,11 +146,13 @@ function HostsPage() {
 
   const handleAdd = () => {
     setEditingHost(undefined)
+    setPrefilledHost(undefined)
     setDialogOpen(true)
   }
 
   const handleEdit = (host: HostEntry) => {
     setEditingHost(host)
+    setPrefilledHost(undefined)
     setDialogOpen(true)
   }
 
@@ -142,6 +163,33 @@ function HostsPage() {
     } else {
       await addMutation.mutateAsync(host)
     }
+    // 新增后信任状态可能变化
+    queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
+  }
+
+  // 从 known_hosts 未收录记录预填「添加主机」对话框
+  const handleAddFromKnownHosts = (entry: KnownHostEntry) => {
+    setEditingHost(undefined)
+    setDialogOpen(true)
+    setKnownHostsOpen(false)
+    setPrefilledHost({
+      host: entry.host,
+      hostname: entry.host,
+      user: '',
+      port: entry.port,
+      identity_file: '',
+      proxy_jump: '',
+      proxy_command: '',
+    })
+  }
+
+  const trustLabel = (host: HostEntry) => {
+    if (!knownHosts || !knownHosts.exists) {
+      return { text: t('hosts.trustUnavailable'), color: 'default' as const }
+    }
+    return trustedHosts.has(host.host)
+      ? { text: t('hosts.trustSeen'), color: 'success' as const }
+      : { text: t('hosts.trustMissing'), color: 'default' as const }
   }
 
   return (
@@ -154,6 +202,9 @@ function HostsPage() {
           <Button startIcon={<Refresh />} onClick={() => refetch()}>
             {t('hosts.refresh')}
           </Button>
+          <Button startIcon={<Dns />} onClick={() => setKnownHostsOpen(true)}>
+            {t('hosts.knownHosts')}
+          </Button>
           <Button variant="contained" startIcon={<Add />} onClick={handleAdd}>
             {t('hosts.addHost')}
           </Button>
@@ -163,8 +214,17 @@ function HostsPage() {
       <HostDialog
         open={dialogOpen}
         host={editingHost}
+        prefill={prefilledHost}
         onClose={() => setDialogOpen(false)}
         onSave={handleSave}
+      />
+
+      <KnownHostsDialog
+        open={knownHostsOpen}
+        report={knownHosts}
+        loading={knownHostsLoading}
+        onClose={() => setKnownHostsOpen(false)}
+        onAddAsHost={handleAddFromKnownHosts}
       />
 
       <Paper sx={{ mb: 3, p: 2.5 }}>
@@ -198,13 +258,14 @@ function HostsPage() {
               <TableCell sx={{ fontWeight: 600, py: 2 }}>{t('hosts.tableUser')}</TableCell>
               <TableCell sx={{ fontWeight: 600, py: 2 }}>{t('hosts.tablePort')}</TableCell>
               <TableCell sx={{ fontWeight: 600, py: 2 }}>{t('hosts.tableProxy')}</TableCell>
+              <TableCell sx={{ fontWeight: 600, py: 2 }}>{t('hosts.tableTrust')}</TableCell>
               <TableCell align="right" sx={{ fontWeight: 600, py: 2 }}>{t('hosts.tableActions')}</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
             {isLoading ? (
               <TableRow>
-                <TableCell colSpan={6} align="center">
+                <TableCell colSpan={7} align="center">
                   {t('hosts.loading')}
                 </TableCell>
               </TableRow>
@@ -219,6 +280,11 @@ function HostsPage() {
                     <Typography variant="body2" fontWeight={600}>
                       {host.host}
                     </Typography>
+                    {host.comment && (
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        {host.comment}
+                      </Typography>
+                    )}
                   </TableCell>
                   <TableCell sx={{ py: 2 }}>{host.hostname || '-'}</TableCell>
                   <TableCell sx={{ py: 2 }}>{host.user || '-'}</TableCell>
@@ -230,6 +296,14 @@ function HostsPage() {
                     {host.proxy_command && (
                       <Chip label={t('hosts.proxyCommand')} size="small" color="secondary" />
                     )}
+                  </TableCell>
+                  <TableCell sx={{ py: 2 }}>
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color={trustLabel(host).color}
+                      label={trustLabel(host).text}
+                    />
                   </TableCell>
                   <TableCell align="right" sx={{ py: 2 }}>
                     <IconButton
@@ -252,7 +326,7 @@ function HostsPage() {
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={6} align="center">
+                <TableCell colSpan={7} align="center">
                   <Typography color="text.secondary">
                     {searchQuery ? t('hosts.noHostsFound') : t('hosts.noHostsConfigured')}
                   </Typography>

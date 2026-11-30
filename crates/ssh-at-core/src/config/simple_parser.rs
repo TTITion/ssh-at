@@ -16,10 +16,11 @@ pub fn parse_ssh_config(content: &str) -> Result<SshConfig> {
     let mut current_host: Option<HostEntry> = None;
 
     for line in content.lines() {
-        let trimmed = line.trim();
+        // 先切掉行尾注释，避免 `Host 2100  #备注` 把备注吞进主机名
+        let (code, note) = split_inline_comment(line);
+        let trimmed = code.trim();
 
-        // Skip empty lines and comments
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
             continue;
         }
 
@@ -42,7 +43,9 @@ pub fn parse_ssh_config(content: &str) -> Result<SshConfig> {
             if let Some(host) = current_host.take() {
                 config.hosts.push(host);
             }
-            current_host = Some(HostEntry::new(value));
+            let mut entry = HostEntry::new(value);
+            entry.comment = note.map(|text| text.to_string());
+            current_host = Some(entry);
             continue;
         }
 
@@ -101,5 +104,81 @@ fn parse_yes_no(value: &str) -> Option<bool> {
         "yes" | "true" => Some(true),
         "no" | "false" => Some(false),
         _ => None,
+    }
+}
+
+/// 切出行尾注释，返回 (代码段, 注释文本)。
+///
+/// 只有 `#` 位于行首、或紧跟在空白之后才算注释起点。这样 `Host web #备注`
+/// 能剥出干净的 `web`，而 `ProxyCommand ssh -W %h:%p a#b` 里的 `#` 会被保留。
+fn split_inline_comment(line: &str) -> (&str, Option<&str>) {
+    let bytes = line.as_bytes();
+
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'#' {
+            continue;
+        }
+        let at_line_start = index == 0;
+        let after_space = index > 0 && bytes[index - 1].is_ascii_whitespace();
+        if !at_line_start && !after_space {
+            continue;
+        }
+
+        let code = &line[..index];
+        let comment = line[index + 1..].trim();
+        return (code, if comment.is_empty() { None } else { Some(comment) });
+    }
+
+    (line, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_comment_is_not_part_of_host_name() {
+        let content = "Host lab-01    #内网测试机\n  HostName 10.0.0.2\n  Port 2222\n";
+
+        let config = parse_ssh_config(content).unwrap();
+
+        assert_eq!(config.hosts.len(), 1);
+        assert_eq!(config.hosts[0].host, "lab-01");
+        assert_eq!(config.hosts[0].comment.as_deref(), Some("内网测试机"));
+        assert_eq!(config.hosts[0].hostname.as_deref(), Some("10.0.0.2"));
+        assert_eq!(config.hosts[0].port, Some(2222));
+    }
+
+    #[test]
+    fn full_line_comments_and_blank_lines_are_skipped() {
+        let content = "# 整行注释\n\n   \nHost a\n  User root\n\t# 缩进的整行注释\nHost b\n";
+
+        let config = parse_ssh_config(content).unwrap();
+
+        assert_eq!(config.hosts.len(), 2);
+        assert_eq!(config.hosts[0].host, "a");
+        assert_eq!(config.hosts[1].host, "b");
+        assert!(config.hosts.iter().all(|host| host.comment.is_none()));
+    }
+
+    #[test]
+    fn hash_inside_value_is_preserved() {
+        let content = "Host x\n  ProxyCommand ssh -W %h:%p relay#1\n";
+
+        let config = parse_ssh_config(content).unwrap();
+
+        assert_eq!(
+            config.hosts[0].proxy_command.as_deref(),
+            Some("ssh -W %h:%p relay#1")
+        );
+        assert!(config.hosts[0].comment.is_none());
+    }
+
+    #[test]
+    fn host_without_comment_keeps_none() {
+        let config = parse_ssh_config("Host plain\n  HostName plain.example.com\n").unwrap();
+
+        assert_eq!(config.hosts[0].host, "plain");
+        assert!(config.hosts[0].comment.is_none());
     }
 }
