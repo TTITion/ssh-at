@@ -53,21 +53,30 @@ jobs:
       - name: Build Tauri app (${{ matrix.target }})
         run: pnpm tauri build --target ${{ matrix.target }} --features custom-protocol
 
+      - name: Locate bundle outputs
+        shell: bash
+        run: |
+          echo "=== bundle dirs ==="
+          find src-tauri/target -type d -name bundle -print 2>/dev/null || true
+          echo "=== msi files ==="
+          find src-tauri/target -type f -name '*.msi' -print 2>/dev/null || true
+
       - name: Generate SHA256 checksums
         shell: bash
         run: |
           set -euo pipefail
-          BUNDLE="src-tauri/target/${{ matrix.target }}/release/bundle"
-          for f in "$BUNDLE"/msi/*.msi; do
-            [ -e "$f" ] || continue
-            sha256sum "$f" > "${f}-sha256sum.txt"
-          done
+          find src-tauri/target -type f -path '*/release/bundle/msi/*.msi' -print0 |
+            while IFS= read -r -d '' f; do
+              sha256sum "$f" > "${f}-sha256sum.txt"
+            done
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ssh-at-windows-x86_64
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/
+          path: |
+            src-tauri/target/release/bundle/**
+            src-tauri/target/*/release/bundle/**
           if-no-files-found: error
 
       - name: Create or update GitHub Release
@@ -80,6 +89,7 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*
+            src-tauri/target/release/bundle/**/*
+            src-tauri/target/*/release/bundle/**/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
