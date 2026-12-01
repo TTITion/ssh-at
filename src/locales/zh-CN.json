@@ -125,6 +125,7 @@
     "alsoCleanTrustHint": "将移除 {{pattern}} 的 {{count}} 条信任记录（会先备份）",
     "alsoCleanTrustUnavailable": "该主机在 known_hosts 中没有记录",
     "deleteCleanedTrust": "已同时清理信任记录",
+    "trustCleanSkipped": "目标主机仍被其它别名使用，未清理信任记录",
     "trustCleanFailed": "主机已删除，但清理信任记录失败：{{error}}",
     "multiKeyBadge": "{{count}} 种密钥",
     "dupKeyBadge": "密钥重复",
@@ -195,6 +196,10 @@
     "hash": "哈希",
     "restoreConfirm": "恢复此备份？当前配置将先被备份。",
     "deleteConfirm": "删除此备份？",
+    "restoreSuccess": "备份已恢复",
+    "restoreFailed": "恢复失败：{{error}}",
+    "deleteSuccess": "备份已删除",
+    "deleteFailed": "删除失败：{{error}}",
     "noBackupsFound": "未找到备份。保存 SSH 配置更改时将自动创建备份。"
   },
   "hostDialog": {

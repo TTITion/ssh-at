@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use ssh_at_storage::file_io;
 use std::fs;
 use std::path::PathBuf;
 
@@ -62,8 +63,8 @@ pub async fn save_settings(settings: AppSettings) -> Result<(), String> {
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
 
-    fs::write(&settings_path, content)
-        .map_err(|e| format!("Failed to write settings: {}", e))?;
+    file_io::write_text(&settings_path, &content, None, false)
+        .map_err(|e| e.to_string())?;
 
     Ok(())
 }

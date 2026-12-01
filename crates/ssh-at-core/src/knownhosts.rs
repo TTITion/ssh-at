@@ -147,10 +147,14 @@ pub struct RawFile {
 /// 原始文本保存结果。
 #[derive(Debug, Clone, Serialize)]
 pub struct WriteOutcome {
-    /// 覆盖前的备份路径；文件原本不存在时为 None
+    /// 覆盖前的备份路径；文件原本不存在或关闭自动备份时为 None
     pub backup_path: Option<String>,
     pub line_count: usize,
     pub key_count: usize,
+    /// 真正落盘的文本（换行风格已规范化），前端用它回填编辑器
+    pub content: String,
+    /// 落盘后的指纹，前端用它更新下一次保存的冲突基准
+    pub hash: String,
 }
 
 /// 单行校验问题。
@@ -577,7 +581,13 @@ fn write_raw_at(
             .map(|issue| format!("第 {} 行：{}", issue.line, issue.message))
             .collect::<Vec<_>>()
             .join("；");
-        return Err(format!("内容校验未通过 —— {detail}"));
+        return Err(file_io::FileError::new(
+            "VALIDATION_ERROR",
+            format!("内容校验未通过 —— {detail}"),
+            path,
+            None,
+        )
+        .json());
     }
 
     let parsed = parse_entries(content);
@@ -586,21 +596,29 @@ fn write_raw_at(
             .map(|text| parse_entries(&text).key_count)
             .unwrap_or(0);
         if previous > 0 {
-            return Err("新内容里没有任何有效记录，这会清空全部信任记录，需要显式确认".to_string());
+            return Err(file_io::FileError::new(
+                "EMPTY_NOT_ALLOWED",
+                "新内容里没有任何有效记录，这会清空全部信任记录，需要显式确认",
+                path,
+                Some("确认清空后才会写入"),
+            )
+            .json());
         }
     }
 
     let snapshot = file_io::read_text(path).map_err(|e| e.json())?;
 
-    if let Some(expected) = expect_hash {
-        if !expected.is_empty() && snapshot.exists && snapshot.hash != expected {
-            return Err(file_io::FileError::new(
-                "CONFLICT",
-                "known_hosts 已被外部修改，未写入",
-                path,
-                Some("点「重新加载」查看磁盘最新内容，或选择「覆盖」"),
-            )
-            .json());
+    if !force {
+        if let Some(expected) = expect_hash {
+            if !expected.is_empty() && snapshot.exists && snapshot.hash != expected {
+                return Err(file_io::FileError::new(
+                    "CONFLICT",
+                    "known_hosts 已被外部修改，未写入",
+                    path,
+                    Some("点「重新加载」查看磁盘最新内容，或选择「覆盖」"),
+                )
+                .json());
+            }
         }
     }
 
@@ -616,7 +634,7 @@ fn write_raw_at(
     }
 
     let backup_path = if snapshot.exists {
-        Some(backup_file(path)?.display().to_string())
+        backup_file(path)?.map(|path| path.display().to_string())
     } else {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建 .ssh 目录失败: {e}"))?;
@@ -624,16 +642,21 @@ fn write_raw_at(
         None
     };
 
-    file_io::write_text(path, &text, None, force)
-        .map_err(|e| match e.hint {
-            Some(hint) => format!("{}（{}）", e.message, hint),
-            None => e.message,
-        })?;
+    // 保留 FileError 的结构化 code，前端才能弹「占用/冲突」对话框。
+    let report = file_io::write_text(
+        path,
+        &text,
+        if force { None } else { expect_hash },
+        force,
+    )
+    .map_err(|e| e.json())?;
 
     Ok(WriteOutcome {
         backup_path,
         line_count: text.lines().count(),
         key_count: parsed.key_count,
+        content: text,
+        hash: report.hash,
     })
 }
 
@@ -882,19 +905,14 @@ fn rewrite_at(path: &Path, plan: &RemovalPlan) -> Result<RemovalOutcome, String>
     }
 
     // 备份 + 原子写
-    let backup = backup_file(path)?;
-    outcome.backup_path = Some(backup.display().to_string());
+    outcome.backup_path = backup_file(path)?.map(|path| path.display().to_string());
 
     let mut text = output.join(if crlf { "\r\n" } else { "\n" });
     if !text.is_empty() && !text.ends_with('\n') {
         text.push_str(if crlf { "\r\n" } else { "\n" });
     }
 
-    file_io::write_text(path, &text, None, false)
-        .map_err(|e| match e.hint {
-            Some(hint) => format!("{}（{}）", e.message, hint),
-            None => e.message,
-        })?;
+    file_io::write_text(path, &text, None, false).map_err(|e| e.json())?;
 
     Ok(outcome)
 }
@@ -956,20 +974,21 @@ fn parse_line(line: &str) -> Option<LineRecord<'_>> {
 ///
 /// 真实文件写进统一备份目录（与 config 同一套轮转规则）；
 /// 单测传入的临时路径备份到同目录，避免污染用户的 `~/.ssh-at/backups`。
-fn backup_file(path: &Path) -> Result<PathBuf, String> {
+fn backup_file(path: &Path) -> Result<Option<PathBuf>, String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("读取 known_hosts 失败，已取消写入: {e}"))?;
 
     if known_hosts_path().as_deref() == Some(path) {
         let info = create_backup_sync(BackupKind::KnownHosts, &content)
             .map_err(|e| format!("备份 known_hosts 失败，已取消写入: {e}"))?;
-        return Ok(PathBuf::from(info.file_path));
+        // 关闭自动备份时没有真实备份文件。
+        return Ok((!info.file_path.is_empty()).then(|| PathBuf::from(info.file_path)));
     }
 
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let backup = path.with_file_name(format!("known_hosts.bak-{stamp}"));
     std::fs::copy(path, &backup).map_err(|e| format!("备份 known_hosts 失败，已取消写入: {e}"))?;
-    Ok(backup)
+    Ok(Some(backup))
 }
 
 #[cfg(test)]
@@ -1352,6 +1371,8 @@ sk-ssh-ed25519@openssh.com DDDD
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\r\n"), "应沿用原文件的 CRLF");
         assert!(text.contains("10.0.0.2"));
+        assert_eq!(outcome.content, text, "返回内容必须是真正落盘的文本");
+        assert_eq!(outcome.hash, file_io::fingerprint(&text));
     }
 
     #[test]

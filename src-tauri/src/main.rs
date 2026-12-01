@@ -6,7 +6,10 @@ mod commands;
 mod tray;
 
 use commands::{config, keys, backup, system, settings, known_hosts};
-use tauri::Manager;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{Manager, PhysicalSize, Size, WindowEvent};
 
 #[cfg(target_os = "macos")]
 use objc2_app_kit::NSApplication;
@@ -31,6 +34,38 @@ fn close_to_tray_enabled() -> bool {
         .unwrap_or(true)
 }
 
+/// 窗口 inner size 的轻量持久化。不用新插件，也不改 Cargo.lock。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct WindowSize {
+    width: u32,
+    height: u32,
+}
+
+fn window_state_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".ssh-at").join("window-state.json"))
+}
+
+/// 读取上次保存的窗口尺寸；明显非法的值直接忽略，回落到 tauri.conf.json。
+fn load_window_size() -> Option<WindowSize> {
+    let path = window_state_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let size: WindowSize = serde_json::from_str(&text).ok()?;
+    let valid = (800..=8192).contains(&size.width) && (560..=8192).contains(&size.height);
+    valid.then_some(size)
+}
+
+fn save_window_size(width: u32, height: u32) {
+    let Some(path) = window_state_path() else {
+        return;
+    };
+    let Ok(content) = serde_json::to_string_pretty(&WindowSize { width, height }) else {
+        return;
+    };
+    if let Err(error) = ssh_at_storage::file_io::write_text(&path, &content, None, false) {
+        eprintln!("[WINDOW] save window size failed: {error}");
+    }
+}
+
 fn main() {
     eprintln!("[MAIN] Starting application...");
 
@@ -53,11 +88,22 @@ fn main() {
             tray::create_tray(app.handle())?;
             eprintln!("[SETUP] System tray initialized");
 
-            // Intercept window close event to minimize to tray instead of exit
             if let Some(window) = app.get_webview_window("main") {
+                // 恢复上次尺寸；读不到/非法时用 tauri.conf.json 的默认值。
+                let restored = load_window_size();
+                if let Some(size) = restored.as_ref() {
+                    if let Err(error) = window.set_size(Size::Physical(PhysicalSize {
+                        width: size.width,
+                        height: size.height,
+                    })) {
+                        eprintln!("[WINDOW] restore window size failed: {error}");
+                    }
+                }
+                let last_size = Arc::new(Mutex::new(restored.map(|s| (s.width, s.height)).unwrap_or((0, 0))));
+
                 let window_clone = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                window.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
                         // 设置里关掉「最小化到托盘」时，直接退出应用
                         if !close_to_tray_enabled() {
                             eprintln!("[WINDOW] close_to_tray=false, quitting");
@@ -77,6 +123,18 @@ fn main() {
 
                         eprintln!("[WINDOW] Close button clicked, minimized to tray and hid Dock icon");
                     }
+                    WindowEvent::Resized(size) => {
+                        if size.width == 0 || size.height == 0 {
+                            return;
+                        }
+                        let current = (size.width, size.height);
+                        let mut last = last_size.lock().unwrap_or_else(|e| e.into_inner());
+                        if *last != current {
+                            save_window_size(current.0, current.1);
+                            *last = current;
+                        }
+                    }
+                    _ => {}
                 });
             }
 

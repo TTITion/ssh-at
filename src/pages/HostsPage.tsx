@@ -240,12 +240,28 @@ function HostsPage() {
       if (cleanKnown) {
         const info = trustByHost.get(host.host)
         if (info?.seen) {
-          try {
-            await removeKnownHosts([{ host: info.hostname, port: info.port }])
-            cleaned = true
-            queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
-          } catch (error) {
-            showToast(t('hosts.trustCleanFailed', { error: parseAppError(error).message }), 'warning')
+          // 同一目标可能配了多个别名（tt / ttp）。删一个别名时不能把
+          // 其它别名共用的 known_hosts 记录一起清掉。
+          const normalize = (value: string) => value.trim().toLowerCase().replace(/\.$/, '')
+          const stillUsed = config?.hosts.some((other) => {
+            if (other.host === host.host) return false
+            const hostname = normalize(other.hostname ?? other.host)
+            const alias = normalize(other.host)
+            return (
+              (hostname === info.hostname || alias === info.hostname) &&
+              (other.port ?? 22) === info.port
+            )
+          })
+          if (stillUsed) {
+            showToast(t('hosts.trustCleanSkipped'), 'warning')
+          } else {
+            try {
+              await removeKnownHosts([{ host: info.hostname, port: info.port }])
+              cleaned = true
+              queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
+            } catch (error) {
+              showToast(t('hosts.trustCleanFailed', { error: parseAppError(error).message }), 'warning')
+            }
           }
         }
       }

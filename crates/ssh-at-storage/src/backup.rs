@@ -252,11 +252,12 @@ pub fn restore_backup_sync(id: i64) -> Result<BackupInfo> {
     let target = kind.target_path(None);
 
     if let Ok(current) = fs::read_to_string(&target) {
-        let _ = create_backup_with_home(kind, &current, None);
+        create_backup_with_home(kind, &current, None)
+            .map_err(|e| anyhow::anyhow!("恢复前备份当前文件失败，已取消恢复：{e}"))?;
     }
 
     crate::file_io::write_text(&target, &content, None, false)
-        .map_err(|e| anyhow::anyhow!("恢复失败：{}", e.message))?;
+        .map_err(|e| anyhow::anyhow!(e.json()))?;
 
     Ok(backup)
 }

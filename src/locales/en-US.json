@@ -125,6 +125,7 @@
     "alsoCleanTrustHint": "Removes {{count}} trust record(s) for {{pattern}} (backed up first)",
     "alsoCleanTrustUnavailable": "No known_hosts record for this host",
     "deleteCleanedTrust": "Trust records cleaned up too",
+    "trustCleanSkipped": "Target is still used by another alias; trust records were kept",
     "trustCleanFailed": "Host deleted, but cleaning trust records failed: {{error}}",
     "multiKeyBadge": "{{count}} key types",
     "dupKeyBadge": "Duplicate keys",
@@ -195,6 +196,10 @@
     "hash": "Hash",
     "restoreConfirm": "Restore this backup? Current config will be backed up first.",
     "deleteConfirm": "Delete this backup?",
+    "restoreSuccess": "Backup restored",
+    "restoreFailed": "Restore failed: {{error}}",
+    "deleteSuccess": "Backup deleted",
+    "deleteFailed": "Delete failed: {{error}}",
     "noBackupsFound": "No backups found. Backups will be created automatically when you save SSH config changes."
   },
   "hostDialog": {

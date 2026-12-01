@@ -11,13 +11,14 @@ import {
 } from '@mui/material'
 import { Restore, Delete, Refresh } from '@mui/icons-material'
 import { useTranslation } from 'react-i18next'
-import { listBackups, restoreBackup, deleteBackup, loadSettings, type BackupInfo } from '../api/tauri'
+import { listBackups, restoreBackup, deleteBackup, loadSettings, parseAppError, type BackupInfo } from '../api/tauri'
 import { ask } from '@tauri-apps/plugin-dialog'
+import { useToast } from '../hooks/useToast'
 
 function BackupsPage() {
-  console.log('[BackupsPage] 🟢 Component mounted/re-rendered')
   const queryClient = useQueryClient()
   const { t } = useTranslation()
+  const { showToast, toastElement } = useToast()
 
   const { data: backups, isLoading, refetch } = useQuery({
     queryKey: ['backups'],
@@ -34,82 +35,51 @@ function BackupsPage() {
     mutationFn: restoreBackup,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['backups'] })
+      // 恢复可能写 config 或 known_hosts，编辑器与两份缓存都要刷新。
       queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
+      queryClient.invalidateQueries({ queryKey: ['sshConfigText'] })
+      queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
+      queryClient.invalidateQueries({ queryKey: ['knownHostsText'] })
+      showToast(t('backups.restoreSuccess'))
+    },
+    onError: (error) => {
+      showToast(t('backups.restoreFailed', { error: parseAppError(error).message }), 'error')
     },
   })
 
   const deleteMutation = useMutation({
-    mutationFn: async (backupId: number) => {
-      console.log('[BackupsPage deleteMutation] 🔥 mutationFn called with:', backupId)
-      try {
-        await deleteBackup(backupId)
-        console.log('[BackupsPage deleteMutation] 🔥 deleteBackup succeeded')
-      } catch (err) {
-        console.error('[BackupsPage deleteMutation] 🔥 deleteBackup threw error:', err)
-        throw err
-      }
-    },
+    mutationFn: deleteBackup,
     onSuccess: () => {
-      console.log('[BackupsPage deleteMutation] 🔥 onSuccess called')
       queryClient.invalidateQueries({ queryKey: ['backups'] })
+      showToast(t('backups.deleteSuccess'))
     },
     onError: (error) => {
-      console.error('[BackupsPage deleteMutation] 🔥 onError called:', error)
-      alert(`删除失败: ${error}`)
+      showToast(t('backups.deleteFailed', { error: parseAppError(error).message }), 'error')
     },
   })
 
   const handleRestore = async (backupId: number) => {
-    try {
-      // 读取 settings，检查是否需要确认
-      const settings = await loadSettings()
-
-      if (settings.confirm_delete) {
-        // 恢复操作也需要确认，因为会覆盖当前配置
-        const confirmed = await ask(`确定要恢复此备份吗？这将覆盖当前的 SSH 配置。`, {
-          title: '确认恢复',
-          kind: 'warning',
-        })
-
-        if (!confirmed) {
-          console.log('[BackupsPage] Restore cancelled by user')
-          return
-        }
-      }
-
-      await restoreMutation.mutateAsync(backupId)
-    } catch (error) {
-      console.error('[BackupsPage] Restore failed:', error)
-      alert(`恢复失败: ${error}`)
+    const settings = await loadSettings().catch(() => null)
+    if (settings?.confirm_delete) {
+      const confirmed = await ask(t('backups.restoreConfirm'), {
+        title: t('common.confirm'),
+        kind: 'warning',
+      })
+      if (!confirmed) return
     }
+    await restoreMutation.mutateAsync(backupId)
   }
 
   const handleDelete = async (backupId: number) => {
-    console.log('[BackupsPage] handleDelete called with:', backupId)
-    try {
-      // 读取 settings，检查是否需要确认
-      const settings = await loadSettings()
-
-      if (settings.confirm_delete) {
-        // 使用 Tauri dialog API 显示确认对话框
-        const confirmed = await ask(`确定要删除这个备份吗？`, {
-          title: '确认删除',
-          kind: 'warning',
-        })
-
-        if (!confirmed) {
-          console.log('[BackupsPage] Delete cancelled by user')
-          return
-        }
-      }
-
-      console.log('[BackupsPage] Calling deleteMutation.mutateAsync...')
-      await deleteMutation.mutateAsync(backupId)
-      console.log('[BackupsPage] Delete succeeded')
-    } catch (error) {
-      console.error('[BackupsPage] Delete failed in handleDelete:', error)
-      alert(`删除失败: ${error}`)
+    const settings = await loadSettings().catch(() => null)
+    if (settings?.confirm_delete) {
+      const confirmed = await ask(t('backups.deleteConfirm'), {
+        title: t('common.confirm'),
+        kind: 'warning',
+      })
+      if (!confirmed) return
     }
+    await deleteMutation.mutateAsync(backupId)
   }
 
   const formatBytes = (bytes: number) => {
@@ -222,6 +192,7 @@ function BackupsPage() {
           </CardContent>
         </Card>
       )}
+      {toastElement}
     </Box>
   )
 }
