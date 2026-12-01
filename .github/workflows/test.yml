@@ -1,6 +1,8 @@
 name: CI
 
-# 只在必要的时候跑：提 PR、合并进 main、手动触发。
+# 只在必要的时候跑：提 PR、直推 main、手动触发。
+# squash 合并产生的 push main 会自动跳过：其代码树与已通过校验的 PR head 一致，
+# 没必要再跑一遍。合并标题保留 GitHub 默认的 "(#N)" 后缀，条件才能命中。
 # 只跑 Windows —— 本 fork 只发布 Windows x86_64，ubuntu / macOS 的矩阵对产物
 # 没有任何影响；而且 macOS runner 曾排队 15 分钟最后被 cancelled，把整条流水线
 # 拖成 failure（见维护手册 §4.3）。去掉它们后这条流水线约 2–4 分钟。
@@ -22,6 +24,8 @@ env:
 jobs:
   check:
     name: Check (windows x86_64)
+    # squash 合并的 push 事件跳过；PR 校验、手工触发、绕过 PR 的直推仍照常跑
+    if: "github.event_name != 'push' || !contains(github.event.head_commit.message || '', '(#')"
     runs-on: windows-latest
 
     steps:
