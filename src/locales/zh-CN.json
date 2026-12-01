@@ -142,7 +142,8 @@
     "deleteSuccess": "密钥已删除",
     "loadFailed": "加载密钥失败",
     "copyFailed": "复制公钥失败",
-    "copied": "公钥已复制到剪贴板"
+    "copied": "公钥已复制到剪贴板",
+    "usedByHosts": "被 {{count}} 台主机使用"
   },
   "config": {
     "title": "配置编辑器",
@@ -178,6 +179,7 @@
     "readonlyTitle": "文件是只读的",
     "readonlyBody": "文件带只读属性，无法写入。\n右键文件 → 属性 → 取消「只读」后再试。",
     "lastBackup": "最近备份：{{time}}",
+    "savedKeptEdits": "已保存到磁盘；保存期间的新编辑未被覆盖，请再次保存",
     "reloadFromDisk": "重新加载（丢弃我的修改）",
     "overwriteDisk": "覆盖磁盘",
     "retry": "重试",

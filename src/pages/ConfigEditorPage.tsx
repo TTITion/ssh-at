@@ -104,6 +104,16 @@ function ConfigEditorPage() {
   })
   const lastBackup = backups?.find((backup) => backup.kind === kind)
 
+  // 追踪编辑器最新内容，用于判断保存期间用户是否又输入了新内容
+  const configTextRef = useRef(configText)
+  const knownTextRef = useRef(knownText)
+  useEffect(() => {
+    configTextRef.current = configText
+  }, [configText])
+  useEffect(() => {
+    knownTextRef.current = knownText
+  }, [knownText])
+
   useEffect(() => {
     if (configQuery.data && !configDirty) {
       setConfigText(configQuery.data.content)
@@ -181,21 +191,33 @@ function ConfigEditorPage() {
   const saveConfig = async (force = false, expectHash = configHash) => {
     setSaving(true)
     setIssue(null)
+    const snapshot = configTextRef.current
     try {
-      const outcome = await saveConfigText(configText, expectHash || undefined, force)
-      // 关键：先更新查询缓存，再清 dirty。否则 useEffect 会用保存前的旧
-      // 快照覆盖编辑内容，下一次保存就会把旧文本写回去。
-      queryClient.setQueryData<TextSnapshot>(['sshConfigText'], (old) =>
-        old ? { ...old, content: outcome.content, hash: outcome.hash } : old,
-      )
-      setConfigText(outcome.content)
-      setConfigHash(outcome.hash)
-      setConfigDirty(false)
-      showToast(
-        outcome.backup_path
-          ? t('config.savedWithBackup', { path: outcome.backup_path })
-          : t('config.savedConfig'),
-      )
+      const outcome = await saveConfigText(snapshot, expectHash || undefined, force)
+      if (configTextRef.current !== snapshot) {
+        // 保存期间用户又改了：不回填内容，只更新 hash 基准（保证下次保存的
+        // expectHash 正确），并保持 dirty，提示还有未保存的改动。
+        queryClient.setQueryData<TextSnapshot>(['sshConfigText'], (old) =>
+          old ? { ...old, hash: outcome.hash } : old,
+        )
+        setConfigHash(outcome.hash)
+        setConfigDirty(true)
+        showToast(t('config.savedKeptEdits'))
+      } else {
+        // 关键：先更新查询缓存，再清 dirty。否则 useEffect 会用保存前的旧
+        // 快照覆盖编辑内容，下一次保存就会把旧文本写回去。
+        queryClient.setQueryData<TextSnapshot>(['sshConfigText'], (old) =>
+          old ? { ...old, content: outcome.content, hash: outcome.hash } : old,
+        )
+        setConfigText(outcome.content)
+        setConfigHash(outcome.hash)
+        setConfigDirty(false)
+        showToast(
+          outcome.backup_path
+            ? t('config.savedWithBackup', { path: outcome.backup_path })
+            : t('config.savedConfig'),
+        )
+      }
       queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
       queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
       queryClient.invalidateQueries({ queryKey: ['backups'] })
@@ -223,28 +245,39 @@ function ConfigEditorPage() {
   const saveKnown = async (allowEmpty: boolean, force = false, expectHash = knownHash) => {
     setSaving(true)
     setIssue(null)
+    const snapshot = knownTextRef.current
     try {
       const outcome = await writeKnownHostsText(
-        knownText,
+        snapshot,
         allowEmpty,
         expectHash || undefined,
         force,
       )
       setWipeConfirmOpen(false)
-      // 后端返回的是真正落盘的文本与指纹：同步缓存和组件状态，
-      // 避免下一次保存拿保存前的旧 hash 误判冲突。
-      queryClient.setQueryData<RawFile>(['knownHostsText'], (old) =>
-        old ? { ...old, content: outcome.content, hash: outcome.hash, exists: true } : old,
-      )
-      setKnownText(outcome.content)
-      setKnownHash(outcome.hash)
-      setKnownDirty(false)
-      showToast(
-        t('config.savedKnown', {
-          count: outcome.key_count,
-          path: outcome.backup_path ?? t('config.noBackupNeeded'),
-        }),
-      )
+      if (knownTextRef.current !== snapshot) {
+        // 保存期间又改了：只更新 hash 基准，不回填内容
+        queryClient.setQueryData<RawFile>(['knownHostsText'], (old) =>
+          old ? { ...old, hash: outcome.hash } : old,
+        )
+        setKnownHash(outcome.hash)
+        setKnownDirty(true)
+        showToast(t('config.savedKeptEdits'))
+      } else {
+        // 后端返回的是真正落盘的文本与指纹：同步缓存和组件状态，
+        // 避免下一次保存拿保存前的旧 hash 误判冲突。
+        queryClient.setQueryData<RawFile>(['knownHostsText'], (old) =>
+          old ? { ...old, content: outcome.content, hash: outcome.hash, exists: true } : old,
+        )
+        setKnownText(outcome.content)
+        setKnownHash(outcome.hash)
+        setKnownDirty(false)
+        showToast(
+          t('config.savedKnown', {
+            count: outcome.key_count,
+            path: outcome.backup_path ?? t('config.noBackupNeeded'),
+          }),
+        )
+      }
       queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
       queryClient.invalidateQueries({ queryKey: ['backups'] })
       queryClient.invalidateQueries({ queryKey: ['sshConfig'] })

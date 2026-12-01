@@ -142,7 +142,8 @@
     "deleteSuccess": "Key deleted",
     "loadFailed": "Failed to load keys",
     "copyFailed": "Failed to copy public key",
-    "copied": "Public key copied to clipboard"
+    "copied": "Public key copied to clipboard",
+    "usedByHosts": "Used by {{count}} host(s)"
   },
   "config": {
     "title": "Config Editor",
@@ -178,6 +179,7 @@
     "readonlyTitle": "File is read-only",
     "readonlyBody": "The file has the read-only attribute, so it cannot be written.\nRight-click the file → Properties → clear \"Read-only\" and retry.",
     "lastBackup": "Last backup: {{time}}",
+    "savedKeptEdits": "Saved to disk; edits made during the save were not overwritten — save again to keep them",
     "reloadFromDisk": "Reload from disk (discard mine)",
     "overwriteDisk": "Overwrite disk",
     "retry": "Retry",

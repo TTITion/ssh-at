@@ -11,12 +11,17 @@ import {
   Tooltip,
 } from '@mui/material'
 import { Add, Refresh, Fingerprint, Lock, LockOpen, Delete } from '@mui/icons-material'
-import { scanSshKeys, generateSshKey, deleteSshKey, readPublicKey, loadSettings, type KeyInfo } from '../api/tauri'
+import { scanSshKeys, generateSshKey, deleteSshKey, readPublicKey, loadSettings, loadSshConfig, type KeyInfo } from '../api/tauri'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import GenerateKeyDialog from '../components/GenerateKeyDialog'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
+
+/** 取路径最后一段作为文件名，兼容 Windows 的 `\` 分隔符。 */
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path
+}
 
 function KeysPage() {
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -27,6 +32,12 @@ function KeysPage() {
     queryKey: ['sshKeys'],
     queryFn: scanSshKeys,
     enabled: true, // Re-enabled after fixing stack overflow
+  })
+
+  // 主机配置用于反查：哪些主机把某把密钥当作 IdentityFile
+  const { data: sshConfig } = useQuery({
+    queryKey: ['sshConfig'],
+    queryFn: loadSshConfig,
   })
 
   const generateMutation = useMutation({
@@ -177,6 +188,24 @@ function KeysPage() {
                         {key.size && (
                           <Chip label={`${key.size} ${t('keys.bits')}`} size="small" variant="outlined" />
                         )}
+                        {(() => {
+                          const used = (sshConfig?.hosts ?? []).filter(
+                            (host) =>
+                              host.identity_file &&
+                              fileName(host.identity_file) === fileName(key.path),
+                          )
+                          if (used.length === 0) return null
+                          return (
+                            <Tooltip title={used.map((host) => host.host).join('、')}>
+                              <Chip
+                                label={t('keys.usedByHosts', { count: used.length })}
+                                size="small"
+                                color="info"
+                                variant="outlined"
+                              />
+                            </Tooltip>
+                          )
+                        })()}
                       </Box>
 
                       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
