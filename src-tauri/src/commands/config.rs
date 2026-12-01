@@ -1,5 +1,5 @@
 use ssh_at_core::config::{HostEntry, SaveOutcome, SshConfig};
-use ssh_at_storage::file_io::TextSnapshot;
+use ssh_at_storage::file_io::{FileError, TextSnapshot};
 use std::net::IpAddr;
 use serde::Serialize;
 
@@ -195,12 +195,28 @@ pub async fn load_ssh_config() -> Result<SshConfig, String> {
                 }
 
                 let content = std::fs::read_to_string(&config_path)
-                    .map_err(|e| format!("Failed to read config: {}", e))?;
+                    .map_err(|e| {
+                        FileError::new(
+                            "READ_FAILED",
+                            format!("读取 SSH 配置失败：{e}"),
+                            &config_path,
+                            Some("检查 ~/.ssh/config 是否存在且可读"),
+                        )
+                        .json()
+                    })?;
 
                 eprintln!("[COMMAND] Parsing {} bytes", content.len());
 
                 ssh_at_core::config::simple_parser::parse_ssh_config(&content)
-                    .map_err(|e| format!("Parse error: {}", e))
+                    .map_err(|e| {
+                        FileError::new(
+                            "PARSE_ERROR",
+                            format!("解析 SSH 配置失败：{e}"),
+                            &config_path,
+                            Some("检查配置语法，或改用「配置编辑器」查看原文"),
+                        )
+                        .json()
+                    })
             })
             .map_err(|e| format!("Failed to spawn thread: {}", e))?;
 

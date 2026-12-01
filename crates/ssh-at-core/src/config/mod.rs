@@ -1,4 +1,3 @@
-pub mod parser;
 pub mod simple_parser;
 pub mod crud;
 

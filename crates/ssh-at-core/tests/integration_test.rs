@@ -19,11 +19,4 @@ fn include_directive_never_reads_local_file() {
         simple.global_options.is_empty(),
         "Include must not add global options"
     );
-
-    let pest = ssh_at_core::config::parser::parse_ssh_config(&content).unwrap();
-    assert!(pest.hosts.is_empty(), "Include must not add hosts (pest parser)");
-    assert!(
-        pest.global_options.is_empty(),
-        "Include must not add global options (pest parser)"
-    );
 }
