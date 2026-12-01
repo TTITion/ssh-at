@@ -467,12 +467,54 @@ fn launch_ssh(alias: &str, mode: &str) -> Result<SessionLaunch, String> {
     })
 }
 
+/// 把脚本编码成 PowerShell `-EncodedCommand` 需要的 UTF-16LE Base64。
+///
+/// 不引 base64 依赖：命令文本很短，手写编码器即可，避免改动 Cargo.lock。
+#[cfg(target_os = "windows")]
+fn encode_powershell_command(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16
+            | (chunk.get(1).copied().unwrap_or(0) as u32) << 8
+            | chunk.get(2).copied().unwrap_or(0) as u32;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 构造在 profile shell 里执行的脚本：`& '<ssh>' '<alias>'`。
+/// alias 已过字符白名单；路径里若有单引号，按 PowerShell 规则翻倍转义。
+#[cfg(target_os = "windows")]
+fn powershell_ssh_script(ssh: &PathBuf, alias: &str) -> String {
+    let path = ssh.to_string_lossy().replace('\'', "''");
+    format!("& '{path}' '{alias}'")
+}
+
 /// 构造 `wt.exe` 的参数。
 ///
-/// 关键：PowerShell 的 `-Command` 与 cmd 的 `/k` 后面只传**独立参数**，
-/// 不传 `"ssh alias"` 这种带空格的单参数。Windows Terminal 会把带空格的
-/// 参数再包一层引号，PowerShell 于是把 `"ssh alias"` 当成一个命令名，
-/// 报 `0x80070002（启动 ""ssh alias"" 时）`。
+/// PowerShell profile 分支用 `-EncodedCommand`：Windows Terminal 会把 commandline
+/// 里带空格的参数再包一层引号，无论 `-Command "ssh alias"` 还是分离参数都会被
+/// 拼成一个带引号的命令名，报 `0x80070002（启动 ""ssh alias"" 时）`。
+/// Base64 是单个无空格 token，不会被二次引号破坏；同时 PowerShell 仍会加载
+/// profile，oh-my-posh 等 prompt 配置照常生效。
 #[cfg(target_os = "windows")]
 fn terminal_command_args(
     profile: Option<&TerminalProfile>,
@@ -495,13 +537,13 @@ fn terminal_command_args(
     let ssh_path = ssh.to_string_lossy().into_owned();
     match profile.map(|p| (p.kind, p.shell.as_deref())) {
         Some((ShellKind::PowerShell, Some(shell))) => {
+            let encoded = encode_powershell_command(&powershell_ssh_script(ssh, alias));
             args.push(shell.to_string());
             args.extend([
                 "-NoLogo".to_string(),
                 "-NoExit".to_string(),
-                "-Command".to_string(),
-                ssh_path,
-                alias.to_string(),
+                "-EncodedCommand".to_string(),
+                encoded,
             ]);
         }
         Some((ShellKind::Cmd, Some(shell))) => {
@@ -642,7 +684,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wt_args_pass_ssh_command_as_separate_arguments() {
+    fn encoded_command_matches_powershell_output() {
+        // PowerShell: [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("A"))
+        assert_eq!(encode_powershell_command("A"), "QQA=");
+        assert_eq!(encode_powershell_command("AB"), "QQBCAA==");
+    }
+
+    #[test]
+    fn wt_args_use_encoded_command_for_powershell() {
         let profile = TerminalProfile {
             name: "Oh My Posh".to_string(),
             shell: Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
@@ -652,26 +701,26 @@ mod tests {
 
         let args = terminal_command_args(Some(&profile), "k2p", &ssh);
 
+        assert_eq!(args.len(), 12);
+        assert_eq!(args[0], "-w");
+        assert_eq!(args[1], "0");
+        assert_eq!(args[2], "new-tab");
+        assert_eq!(args[3], "-p");
+        assert_eq!(args[4], "Oh My Posh");
+        assert_eq!(args[5], "--title");
+        assert_eq!(args[6], "ssh k2p");
+        assert_eq!(args[7], r"C:\Program Files\PowerShell\7\pwsh.exe");
+        assert_eq!(args[8], "-NoLogo");
+        assert_eq!(args[9], "-NoExit");
+        assert_eq!(args[10], "-EncodedCommand");
+        // 与 PowerShell 的 UTF-16LE Base64 输出逐字节一致。
         assert_eq!(
-            args,
-            vec![
-                "-w",
-                "0",
-                "new-tab",
-                "-p",
-                "Oh My Posh",
-                "--title",
-                "ssh k2p",
-                r"C:\Program Files\PowerShell\7\pwsh.exe",
-                "-NoLogo",
-                "-NoExit",
-                "-Command",
-                r"C:\Windows\System32\OpenSSH\ssh.exe",
-                "k2p",
-            ]
+            args[11],
+            "JgAgACcAQwA6AFwAVwBpAG4AZABvAHcAcwBcAFMAeQBzAHQAZQBtADMAMgBcAE8AcABlAG4AUwBTAEgAXABzAHMAaAAuAGUAeABlACcAIAAnAGsAMgBwACcA"
         );
-        // 只有 profile 名和 title 允许带空格；命令本身不能再被整段加引号。
-        assert!(args.iter().skip(7).all(|arg| !arg.contains('"')));
+        // 单个无空格 token：WT 不会二次加引号，PowerShell 也不会把整段当命令名。
+        assert!(!args[11].contains(' '));
+        assert!(!args[11].contains('"'));
     }
 
     #[test]
