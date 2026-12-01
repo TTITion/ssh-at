@@ -124,44 +124,52 @@ pub struct SaveOutcome {
 }
 
 /// 写入 config 的统一入口：冲突检测 → 备份 → 原子替换（带占用识别与重试）。
+///
+/// 返回 `(备份路径, 落盘后指纹)`。冲突检测同时交给 `write_text` 再做一次，
+/// 避免「读快照」与「实际写入」之间外部又改了文件却被静默覆盖。
 fn persist_config(
     config_path: &Path,
     content: &str,
     expect_hash: Option<&str>,
     force: bool,
-) -> Result<Option<String>, FileError> {
+) -> Result<(Option<String>, String), FileError> {
     let snapshot = file_io::read_text(config_path)?;
 
-    if let Some(expected) = expect_hash {
-        if !expected.is_empty() && snapshot.exists && snapshot.hash != expected {
-            return Err(FileError::new(
-                "CONFLICT",
-                "配置文件已被外部修改，未写入",
-                config_path,
-                Some("选择「重新加载」查看磁盘最新内容，或「覆盖」用当前编辑内容写入"),
-            ));
+    if !force {
+        if let Some(expected) = expect_hash {
+            if !expected.is_empty() && snapshot.exists && snapshot.hash != expected {
+                return Err(FileError::new(
+                    "CONFLICT",
+                    "配置文件已被外部修改，未写入",
+                    config_path,
+                    Some("选择「重新加载」查看磁盘最新内容，或「覆盖」用当前编辑内容写入"),
+                ));
+            }
         }
     }
 
     let backup_path = if snapshot.exists {
-        Some(
-            create_backup_sync(BackupKind::Config, &snapshot.content)
-                .map_err(|e| {
-                    FileError::new(
-                        "BACKUP_FAILED",
-                        format!("写入前备份失败：{e}"),
-                        config_path,
-                        Some("检查 ~/.ssh-at/backups 目录是否可写"),
-                    )
-                })?
-                .file_path,
-        )
+        let info = create_backup_sync(BackupKind::Config, &snapshot.content).map_err(|e| {
+            FileError::new(
+                "BACKUP_FAILED",
+                format!("写入前备份失败：{e}"),
+                config_path,
+                Some("检查 ~/.ssh-at/backups 目录是否可写"),
+            )
+        })?;
+        // 关闭自动备份时 create_backup_sync 返回空路径，不应展示成一份备份。
+        (!info.file_path.is_empty()).then_some(info.file_path)
     } else {
         None
     };
 
-    file_io::write_text(config_path, content, None, force)?;
-    Ok(backup_path)
+    let report = file_io::write_text(
+        config_path,
+        content,
+        if force { None } else { expect_hash },
+        force,
+    )?;
+    Ok((backup_path, report.hash))
 }
 
 /// 读取 config 原文（编辑器用，一次 IPC 到位，不再 parse→serialize 往返）。
@@ -192,11 +200,11 @@ pub fn save_config_text(
         FileError::new("PARSE_ERROR", format!("序列化失败：{e}"), &config_path, None)
     })?;
 
-    let backup_path = persist_config(&config_path, &normalized, expect_hash, force)?;
+    let (backup_path, hash) = persist_config(&config_path, &normalized, expect_hash, force)?;
 
     Ok(SaveOutcome {
         path: config_path.display().to_string(),
-        hash: file_io::fingerprint(&normalized),
+        hash,
         content: normalized,
         backup_path,
     })

@@ -14,9 +14,9 @@
       {
         "title": "SSH-AT",
         "width": 1200,
-        "height": 800,
+        "height": 680,
         "minWidth": 800,
-        "minHeight": 600,
+        "minHeight": 560,
         "resizable": true,
         "fullscreen": false
       }

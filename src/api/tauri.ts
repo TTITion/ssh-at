@@ -240,6 +240,10 @@ export interface WriteOutcome {
   backup_path: string | null
   line_count: number
   key_count: number
+  /** 真正落盘的文本（换行风格已规范化） */
+  content: string
+  /** 落盘后的指纹，作为下一次保存的冲突基准 */
+  hash: string
 }
 
 export const listKnownHosts = (): Promise<KnownHostsReport> =>

@@ -467,6 +467,58 @@ fn launch_ssh(alias: &str, mode: &str) -> Result<SessionLaunch, String> {
     })
 }
 
+/// 构造 `wt.exe` 的参数。
+///
+/// 关键：PowerShell 的 `-Command` 与 cmd 的 `/k` 后面只传**独立参数**，
+/// 不传 `"ssh alias"` 这种带空格的单参数。Windows Terminal 会把带空格的
+/// 参数再包一层引号，PowerShell 于是把 `"ssh alias"` 当成一个命令名，
+/// 报 `0x80070002（启动 ""ssh alias"" 时）`。
+#[cfg(target_os = "windows")]
+fn terminal_command_args(
+    profile: Option<&TerminalProfile>,
+    alias: &str,
+    ssh: &PathBuf,
+) -> Vec<String> {
+    let mut args = vec![
+        "-w".to_string(),
+        "0".to_string(),
+        "new-tab".to_string(),
+    ];
+
+    if let Some(profile) = profile {
+        args.push("-p".to_string());
+        args.push(profile.name.clone());
+    }
+    args.push("--title".to_string());
+    args.push(format!("ssh {alias}"));
+
+    let ssh_path = ssh.to_string_lossy().into_owned();
+    match profile.map(|p| (p.kind, p.shell.as_deref())) {
+        Some((ShellKind::PowerShell, Some(shell))) => {
+            args.push(shell.to_string());
+            args.extend([
+                "-NoLogo".to_string(),
+                "-NoExit".to_string(),
+                "-Command".to_string(),
+                ssh_path,
+                alias.to_string(),
+            ]);
+        }
+        Some((ShellKind::Cmd, Some(shell))) => {
+            args.push(shell.to_string());
+            args.push("/k".to_string());
+            args.push(ssh_path);
+            args.push(alias.to_string());
+        }
+        _ => {
+            args.push(ssh_path);
+            args.push(alias.to_string());
+        }
+    }
+
+    args
+}
+
 /// 尝试用 Windows Terminal 打开一个标签页。
 ///
 /// - `Ok(Some(..))` 成功；
@@ -486,34 +538,11 @@ fn try_windows_terminal(alias: &str) -> Result<Option<SessionLaunch>, String> {
     };
 
     let profile = resolve_terminal_profile();
+    let ssh = ssh_path().unwrap_or_else(|| PathBuf::from("ssh"));
 
     let mut cmd = Command::new(wt);
     // -w 0：已有窗口就在其中新开标签页，没有窗口则新建
-    cmd.arg("-w").arg("0").arg("new-tab");
-
-    if let Some(profile) = &profile {
-        cmd.arg("-p").arg(&profile.name);
-    }
-    cmd.arg("--title").arg(format!("ssh {alias}"));
-
-    // 关键：不要直接起 ssh.exe，要在 profile 的 shell 里跑，
-    // 否则 PowerShell profile（oh-my-posh 等）不会加载。
-    match profile.as_ref().map(|p| (p.kind, p.shell.clone())) {
-        Some((ShellKind::PowerShell, Some(shell))) => {
-            cmd.arg(shell)
-                .arg("-NoLogo")
-                .arg("-NoExit")
-                .arg("-Command")
-                .arg(format!("ssh {alias}"));
-        }
-        Some((ShellKind::Cmd, Some(shell))) => {
-            cmd.arg(shell).arg("/k").arg(format!("ssh {alias}"));
-        }
-        _ => {
-            cmd.arg("ssh").arg(alias);
-        }
-    }
-
+    cmd.args(terminal_command_args(profile.as_ref(), alias, &ssh));
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     let mut child = match cmd.spawn() {
@@ -606,4 +635,61 @@ fn open_url(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("打开链接失败: {e}"))
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wt_args_pass_ssh_command_as_separate_arguments() {
+        let profile = TerminalProfile {
+            name: "Oh My Posh".to_string(),
+            shell: Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
+            kind: ShellKind::PowerShell,
+        };
+        let ssh = PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe");
+
+        let args = terminal_command_args(Some(&profile), "k2p", &ssh);
+
+        assert_eq!(
+            args,
+            vec![
+                "-w",
+                "0",
+                "new-tab",
+                "-p",
+                "Oh My Posh",
+                "--title",
+                "ssh k2p",
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                "-NoLogo",
+                "-NoExit",
+                "-Command",
+                r"C:\Windows\System32\OpenSSH\ssh.exe",
+                "k2p",
+            ]
+        );
+        // 只有 profile 名和 title 允许带空格；命令本身不能再被整段加引号。
+        assert!(args.iter().skip(7).all(|arg| !arg.contains('"')));
+    }
+
+    #[test]
+    fn wt_args_without_profile_use_ssh_directly() {
+        let ssh = PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe");
+        let args = terminal_command_args(None, "openwrt", &ssh);
+
+        assert_eq!(
+            args,
+            vec![
+                "-w",
+                "0",
+                "new-tab",
+                "--title",
+                "ssh openwrt",
+                r"C:\Windows\System32\OpenSSH\ssh.exe",
+                "openwrt",
+            ]
+        );
+    }
 }

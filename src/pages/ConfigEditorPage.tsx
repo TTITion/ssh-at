@@ -25,6 +25,8 @@ import {
   readKnownHostsText,
   saveConfigText,
   writeKnownHostsText,
+  type RawFile,
+  type TextSnapshot,
 } from '../api/tauri'
 import { useToast } from '../hooks/useToast'
 
@@ -164,6 +166,11 @@ function ConfigEditorPage() {
     setIssue(null)
     try {
       const outcome = await saveConfigText(configText, expectHash || undefined, force)
+      // 关键：先更新查询缓存，再清 dirty。否则 useEffect 会用保存前的旧
+      // 快照覆盖编辑内容，下一次保存就会把旧文本写回去。
+      queryClient.setQueryData<TextSnapshot>(['sshConfigText'], (old) =>
+        old ? { ...old, content: outcome.content, hash: outcome.hash } : old,
+      )
       setConfigText(outcome.content)
       setConfigHash(outcome.hash)
       setConfigDirty(false)
@@ -207,9 +214,14 @@ function ConfigEditorPage() {
         force,
       )
       setWipeConfirmOpen(false)
+      // 后端返回的是真正落盘的文本与指纹：同步缓存和组件状态，
+      // 避免下一次保存拿保存前的旧 hash 误判冲突。
+      queryClient.setQueryData<RawFile>(['knownHostsText'], (old) =>
+        old ? { ...old, content: outcome.content, hash: outcome.hash, exists: true } : old,
+      )
+      setKnownText(outcome.content)
+      setKnownHash(outcome.hash)
       setKnownDirty(false)
-      // 重新取一次指纹，避免下一次保存误判冲突
-      void knownQuery.refetch()
       showToast(
         t('config.savedKnown', {
           count: outcome.key_count,
@@ -222,8 +234,11 @@ function ConfigEditorPage() {
     } catch (error) {
       const parsed = parseAppError(error)
 
-      // 后端要求显式确认「会清空全部记录」
-      if (!allowEmpty && parsed.message.includes('清空')) {
+      // 后端要求显式确认「会清空全部记录」；保留文案兜底兼容旧后端。
+      if (
+        !allowEmpty &&
+        (parsed.code === 'EMPTY_NOT_ALLOWED' || parsed.message.includes('清空'))
+      ) {
         setWipeConfirmOpen(true)
         return
       }
