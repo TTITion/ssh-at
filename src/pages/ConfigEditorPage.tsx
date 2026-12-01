@@ -21,6 +21,7 @@ import Editor from '@monaco-editor/react'
 import { useThemeMode } from '../contexts/ThemeContext'
 import { useUnsaved } from '../contexts/UnsavedContext'
 import {
+  listBackups,
   parseAppError,
   readConfigText,
   readKnownHostsText,
@@ -50,6 +51,14 @@ function countRecords(text: string) {
     return trimmed.length > 0 && !trimmed.startsWith('#')
   })
   return { lines: lines.length, records: records.length }
+}
+
+/** 备份时间戳 YYYYMMDD_HHMMSS_mmm → 可读时间。 */
+function formatBackupTime(ts: string) {
+  if (ts.length >= 15) {
+    return `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)} ${ts.slice(9, 11)}:${ts.slice(11, 13)}:${ts.slice(13, 15)}`
+  }
+  return ts
 }
 
 function ConfigEditorPage() {
@@ -87,6 +96,13 @@ function ConfigEditorPage() {
     queryFn: readKnownHostsText,
     staleTime: 60_000,
   })
+
+  // 最近一次备份（按当前文件类型筛选），用于提示"有备份可回退"
+  const { data: backups } = useQuery({
+    queryKey: ['backups'],
+    queryFn: listBackups,
+  })
+  const lastBackup = backups?.find((backup) => backup.kind === kind)
 
   useEffect(() => {
     if (configQuery.data && !configDirty) {
@@ -359,6 +375,12 @@ function ConfigEditorPage() {
           </Box>
         )}
       </Typography>
+
+      {lastBackup && (
+        <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
+          {t('config.lastBackup', { time: formatBackupTime(lastBackup.timestamp) })}
+        </Typography>
+      )}
 
       {issue && issue.kind === 'error' && (
         <Alert severity="error" sx={{ mb: 2, whiteSpace: 'pre-wrap' }}>

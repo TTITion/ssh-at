@@ -74,6 +74,22 @@ async fn scan_keys_impl(home: Option<&Path>) -> Result<Vec<KeyInfo>> {
     Ok(keys)
 }
 
+/// 同步提取密钥指纹：调用 ssh-keygen -lf。失败（加密私钥、未安装 ssh-keygen 等）时返回 None。
+fn fingerprint_sync(path: &PathBuf) -> Option<String> {
+    let output = std::process::Command::new("ssh-keygen")
+        .arg("-lf")
+        .arg(path)
+        .arg("-E")
+        .arg("sha256")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout.split_whitespace().nth(1).map(|value| value.to_string())
+}
+
 /// Scan a single key file and extract metadata (synchronous version)
 fn scan_key_file_sync(path: &PathBuf) -> Result<KeyInfo> {
     let content = std::fs::read_to_string(path)?;
@@ -85,8 +101,8 @@ fn scan_key_file_sync(path: &PathBuf) -> Result<KeyInfo> {
     let key_type = detect_key_type(&content);
     let is_encrypted = content.contains("ENCRYPTED");
 
-    // Note: fingerprint extraction is skipped in sync version (requires ssh-keygen subprocess)
-    let fingerprint = None;
+    // 同步版也提取指纹；取不到时为 None，不影响其它字段
+    let fingerprint = fingerprint_sync(path);
 
     Ok(KeyInfo {
         path: path.clone(),

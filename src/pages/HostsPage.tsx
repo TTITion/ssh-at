@@ -62,6 +62,11 @@ type SortKey = 'host' | 'port' | 'trust'
 
 const TRUST_RANK: Record<string, number> = { seen: 0, missing: 1, unknown: 2 }
 
+/** 取路径最后一段作为文件名，兼容 Windows 的 `\` 分隔符。 */
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path
+}
+
 function HostsPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [trustFilter, setTrustFilter] = useState<TrustFilter>('all')
@@ -509,6 +514,7 @@ function HostsPage() {
                     {t('hosts.tablePort')}
                   </TableSortLabel>
                 </TableCell>
+                <TableCell sx={{ fontWeight: 600, py: 1.5 }}>{t('hosts.tableKey')}</TableCell>
                 <TableCell sx={{ fontWeight: 600, py: 1.5 }}>{t('hosts.tableProxy')}</TableCell>
                 <TableCell sx={{ fontWeight: 600, py: 1.5 }}>
                   <TableSortLabel
@@ -527,7 +533,7 @@ function HostsPage() {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={7} align="center" sx={{ py: 6 }}>
+                  <TableCell colSpan={8} align="center" sx={{ py: 6 }}>
                     {t('hosts.loading')}
                   </TableCell>
                 </TableRow>
@@ -552,6 +558,22 @@ function HostsPage() {
                     <TableCell sx={{ py: 1.5 }}>{host.user || '-'}</TableCell>
                     <TableCell sx={{ py: 1.5, color: host.port ? 'inherit' : 'text.disabled' }}>
                       {host.port ?? 22}
+                    </TableCell>
+                    <TableCell sx={{ py: 1.5 }}>
+                      {host.identity_file ? (
+                        <Typography
+                          variant="body2"
+                          fontFamily="monospace"
+                          noWrap
+                          title={host.identity_file}
+                        >
+                          {fileName(host.identity_file)}
+                        </Typography>
+                      ) : (
+                        <Typography variant="body2" color="text.disabled">
+                          —
+                        </Typography>
+                      )}
                     </TableCell>
                     <TableCell sx={{ py: 1.5 }}>
                       {host.proxy_jump && (
@@ -607,7 +629,7 @@ function HostsPage() {
                 ))
               ) : (
                 <TableRow>
-                  <TableCell colSpan={7} align="center" sx={{ py: 7 }}>
+                  <TableCell colSpan={8} align="center" sx={{ py: 7 }}>
                     {allHosts.length === 0 ? (
                       <Box
                         sx={{

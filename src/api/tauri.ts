@@ -138,9 +138,6 @@ export const searchHosts = (query: string): Promise<HostEntry[]> =>
 export const scanSshKeys = (): Promise<KeyInfo[]> =>
   invoke('scan_ssh_keys')
 
-export const getKeyFingerprint = (path: string): Promise<string> =>
-  invoke('get_key_fingerprint', { path })
-
 export const generateSshKey = (
   keyType: string,
   name: string,

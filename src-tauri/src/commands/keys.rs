@@ -68,14 +68,6 @@ pub async fn scan_ssh_keys() -> Result<Vec<KeyInfo>, String> {
 }
 
 #[tauri::command]
-pub async fn get_key_fingerprint(path: String) -> Result<String, String> {
-    let validated = validate_key_path(&path)?;
-    ssh_at_core::keys::get_fingerprint(&validated.to_string_lossy())
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 pub async fn generate_ssh_key(
     key_type: KeyType,
     name: String,

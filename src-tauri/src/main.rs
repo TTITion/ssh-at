@@ -224,7 +224,6 @@ fn main() {
             config::delete_host,
             config::search_hosts,
             keys::scan_ssh_keys,
-            keys::get_key_fingerprint,
             keys::generate_ssh_key,
             keys::delete_ssh_key,
             keys::read_public_key,
