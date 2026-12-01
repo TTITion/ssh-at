@@ -49,8 +49,10 @@ import {
   loadSettings,
   listKnownHosts,
   openSshSession,
+  parseAppError,
   removeKnownHosts,
   type HostEntry,
+  type HostTrust,
   type KnownHostEntry,
 } from '../api/tauri'
 import HostDialog from '../components/HostDialog'
@@ -90,16 +92,15 @@ function HostsPage() {
     queryFn: listKnownHosts,
   })
 
-  // 主机别名 → known_hosts 记录（用于信任状态与多密钥提示）
-  const knownByAlias = useMemo(() => {
-    const map = new Map<string, KnownHostEntry>()
-    knownHosts?.entries.forEach((entry) => {
-      if (entry.matched_host) {
-        map.set(entry.matched_host, entry)
-      }
-    })
+  // 主机别名 → 信任状态（后端按每个 Host 的目标地址独立判定，
+  // 同一目标配了 tt / ttp 也都能命中）
+  const trustByHost = useMemo(() => {
+    const map = new Map<string, HostTrust>()
+    knownHosts?.trust?.forEach((item) => map.set(item.host, item))
     return map
   }, [knownHosts])
+
+  const trustInfo = (host: HostEntry): HostTrust | undefined => trustByHost.get(host.host)
 
   const addMutation = useMutation({
     mutationFn: addHost,
@@ -129,7 +130,7 @@ function HostsPage() {
 
   const trustState = (host: HostEntry): 'seen' | 'missing' | 'unknown' => {
     if (!knownHosts || !knownHosts.exists) return 'unknown'
-    return knownByAlias.has(host.host) ? 'seen' : 'missing'
+    return trustInfo(host)?.seen ? 'seen' : 'missing'
   }
 
   const allHosts = config?.hosts.filter((host) => host && host.host) ?? []
@@ -214,7 +215,7 @@ function HostsPage() {
         showToast(t('hosts.connectOpened', { terminal: terminalLabel(launch.terminal) }))
       }
     } catch (error) {
-      showToast(t('hosts.connectFailed', { error: String(error) }), 'error')
+      showToast(t('hosts.connectFailed', { error: parseAppError(error).message }), 'error')
     } finally {
       window.setTimeout(() => setConnecting(null), 800)
     }
@@ -226,7 +227,7 @@ function HostsPage() {
       await writeText(command)
       showToast(t('hosts.copiedCommand', { command }))
     } catch (error) {
-      showToast(t('hosts.copyFailed', { error: String(error) }), 'error')
+      showToast(t('hosts.copyFailed', { error: parseAppError(error).message }), 'error')
     }
   }
 
@@ -237,14 +238,14 @@ function HostsPage() {
       await deleteMutation.mutateAsync(host.host)
 
       if (cleanKnown) {
-        const known = knownByAlias.get(host.host)
-        if (known) {
+        const info = trustByHost.get(host.host)
+        if (info?.seen) {
           try {
-            await removeKnownHosts([{ host: known.host, port: known.port }])
+            await removeKnownHosts([{ host: info.hostname, port: info.port }])
             cleaned = true
             queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
           } catch (error) {
-            showToast(t('hosts.trustCleanFailed', { error: String(error) }), 'warning')
+            showToast(t('hosts.trustCleanFailed', { error: parseAppError(error).message }), 'warning')
           }
         }
       }
@@ -254,7 +255,7 @@ function HostsPage() {
           (cleaned ? ` ${t('hosts.deleteCleanedTrust')}` : ''),
       )
     } catch (error) {
-      showToast(t('hosts.deleteFailed', { error: String(error) }), 'error')
+      showToast(t('hosts.deleteFailed', { error: parseAppError(error).message }), 'error')
     } finally {
       setDeleting(false)
       setPendingDelete(null)
@@ -295,7 +296,7 @@ function HostsPage() {
       }
       queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
     } catch (error) {
-      showToast(t('hosts.saveFailed', { error: String(error) }), 'error')
+      showToast(t('hosts.saveFailed', { error: parseAppError(error).message }), 'error')
     }
   }
 
@@ -339,21 +340,21 @@ function HostsPage() {
   }
 
   const keyHint = (host: HostEntry) => {
-    const entry = knownByAlias.get(host.host)
-    if (!entry) return null
-    const multi = entry.key_types.length > 1
-    const duplicated = entry.duplicate_types.length > 0
+    const info = trustByHost.get(host.host)
+    if (!info || !info.seen) return null
+    const multi = info.key_types.length > 1
+    const duplicated = info.duplicate
     if (!multi && !duplicated) return null
 
     const label = duplicated
       ? t('hosts.dupKeyBadge')
-      : t('hosts.multiKeyBadge', { count: entry.key_types.length })
+      : t('hosts.multiKeyBadge', { count: info.key_types.length })
 
     return (
       <Tooltip
         title={t('hosts.keyInfoHint', {
-          types: entry.key_types.join('、'),
-          count: entry.key_count,
+          types: info.key_types.join('、'),
+          count: info.record_count,
         })}
         placement="top"
       >
@@ -368,7 +369,7 @@ function HostsPage() {
     )
   }
 
-  const pendingKnown = pendingDelete ? knownByAlias.get(pendingDelete.host) : undefined
+  const pendingKnown = pendingDelete ? trustByHost.get(pendingDelete.host) : undefined
 
   return (
     <Box sx={{ p: 3 }}>
@@ -704,8 +705,11 @@ function HostsPage() {
                 <Typography variant="caption" color="text.secondary">
                   {pendingKnown
                     ? t('hosts.alsoCleanTrustHint', {
-                        pattern: pendingKnown.pattern,
-                        count: pendingKnown.key_count,
+                        pattern:
+                          pendingKnown.port === 22
+                            ? pendingKnown.hostname
+                            : `[${pendingKnown.hostname}]:${pendingKnown.port}`,
+                        count: pendingKnown.record_count,
                       })
                     : t('hosts.alsoCleanTrustUnavailable')}
                 </Typography>

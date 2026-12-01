@@ -8,7 +8,10 @@
     "add": "Add",
     "search": "Search",
     "confirm": "Confirm",
-    "close": "Close"
+    "close": "Close",
+    "leaveTitle": "Unsaved changes",
+    "leaveBody": "The editor has unsaved changes that will be lost if you leave. Leave anyway?",
+    "leaveConfirm": "Discard and leave"
   },
   "validation": {
     "saveFailed": "Save failed",
@@ -69,7 +72,9 @@
     "terminalAuto": "Auto (prefer Windows Terminal)",
     "terminalWt": "Windows Terminal",
     "terminalConsole": "System console",
-    "terminalHelp": "Clicking the connect icon in the host list runs ssh <alias> in a new window. Auto tries Windows Terminal first and falls back to the system console."
+    "terminalHelp": "Clicking the connect icon in the host list runs ssh <alias> in a new window. Auto tries Windows Terminal first and falls back to the system console.",
+    "repository": "GitHub repository",
+    "issues": "Report an issue"
   },
   "hosts": {
     "title": "SSH Hosts",
@@ -167,7 +172,18 @@
     "discardConfirm": "Discard and switch",
     "wipeTitle": "Really empty known_hosts?",
     "wipeBody": "The new content has no valid records. Saving will clear all host trust records and every host will ask for fingerprint confirmation again. A backup is created first.",
-    "wipeConfirm": "Save anyway"
+    "wipeConfirm": "Save anyway",
+    "saveFailed": "Save failed",
+    "savedWithBackup": "Saved · backup: {{path}}",
+    "readonlyBadge": "(read-only)",
+    "conflictTitle": "File changed on disk",
+    "conflictBody": "This file was modified by another program while you were editing.\nSaving now would overwrite those changes, so:",
+    "lockedTitle": "File is in use",
+    "lockedBody": "Another program has this file open (Notepad, VSCode, antivirus...).\nClose it and press Retry, or choose Force write to overwrite it.",
+    "reloadFromDisk": "Reload from disk (discard mine)",
+    "overwriteDisk": "Overwrite disk",
+    "retry": "Retry",
+    "forceWrite": "Force write"
   },
   "backups": {
     "title": "Backups",

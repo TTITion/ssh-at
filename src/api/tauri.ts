@@ -48,6 +48,53 @@ export interface BackupInfo {
   config_hash: string
   host_count: number
   size_bytes: number
+  /** config / known_hosts */
+  kind: 'config' | 'known_hosts'
+}
+
+/** 后端返回的结构化文件错误（写入被占用、冲突、无权限等）。 */
+export interface AppError {
+  code: string
+  message: string
+  path?: string
+  hint?: string
+}
+
+/** 后端错误是一个 JSON 字符串；解析不出来就当作普通文本。 */
+export function parseAppError(error: unknown): AppError {
+  const text = error instanceof Error ? error.message : String(error)
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed.code === 'string') {
+      return {
+        code: parsed.code,
+        message: parsed.message ?? text,
+        path: parsed.path,
+        hint: parsed.hint ?? undefined,
+      }
+    }
+  } catch {
+    // not JSON
+  }
+  return { code: 'UNKNOWN', message: text }
+}
+
+/** 编辑器读取的文本快照。 */
+export interface TextSnapshot {
+  path: string
+  exists: boolean
+  content: string
+  hash: string
+  mtime_ms: number
+  readonly: boolean
+}
+
+/** 编辑器保存结果；content 是规范化后真正落盘的内容。 */
+export interface SaveOutcome {
+  path: string
+  content: string
+  hash: string
+  backup_path: string | null
 }
 
 // Config operations
@@ -62,6 +109,18 @@ export const serializeSshConfig = (config: SshConfig): Promise<string> =>
 
 export const parseSshConfig = (content: string): Promise<SshConfig> =>
   invoke('parse_ssh_config', { content })
+
+/** 读取 config 原文（编辑器用，一次 IPC 拿到内容 + 指纹）。 */
+export const readConfigText = (): Promise<TextSnapshot> =>
+  invoke('read_config_text')
+
+/** 保存编辑器里的 config；expectHash 用于冲突检测，force 表示强制写入。 */
+export const saveConfigText = (
+  content: string,
+  expectHash?: string,
+  force = false,
+): Promise<SaveOutcome> =>
+  invoke('save_config_text', { content, expectHash, force })
 
 export const addHost = (entry: HostEntry): Promise<void> =>
   invoke('add_host', { entry })
@@ -109,7 +168,21 @@ export interface KnownHostEntry {
   /** 出现超过一次的密钥类型 */
   duplicate_types: string[]
   markers: string[]
+  /** 引用这条记录的所有别名（同一目标可能配了 tt / ttp） */
+  matched_hosts: string[]
   matched_host: string | null
+  revoked: boolean
+}
+
+/** 单个 SSH config 主机的信任状态（后端按主机独立判定）。 */
+export interface HostTrust {
+  host: string
+  hostname: string
+  port: number
+  seen: boolean
+  record_count: number
+  key_types: string[]
+  duplicate: boolean
   revoked: boolean
 }
 
@@ -128,6 +201,8 @@ export interface KnownHostsReport {
   revoked_count: number
   hashed_count: number
   invalid_count: number
+  /** 每个 SSH config 主机的信任状态 */
+  trust: HostTrust[]
 }
 
 export interface KnownHostTarget {
@@ -156,6 +231,9 @@ export interface RawFile {
   path: string
   exists: boolean
   content: string
+  /** 内容指纹，保存时作为冲突检测基准 */
+  hash: string
+  readonly: boolean
 }
 
 export interface WriteOutcome {
@@ -182,9 +260,11 @@ export const readKnownHostsText = (): Promise<RawFile> =>
 /** 覆盖写入 known_hosts 原文；会清空全部记录时须显式 allowEmpty。 */
 export const writeKnownHostsText = (
   content: string,
-  allowEmpty: boolean
+  allowEmpty: boolean,
+  expectHash?: string,
+  force = false,
 ): Promise<WriteOutcome> =>
-  invoke('write_known_hosts_text', { content, allowEmpty })
+  invoke('write_known_hosts_text', { content, allowEmpty, expectHash, force })
 
 // Backup operations
 export const listBackups = (): Promise<BackupInfo[]> =>
@@ -202,6 +282,10 @@ export const openConfigDir = (): Promise<void> =>
 
 export const getAppVersion = (): Promise<string> =>
   invoke('app_version')
+
+/** 用默认浏览器打开仓库/反馈页（后端有白名单）。 */
+export const openExternalUrl = (url: string): Promise<void> =>
+  invoke('open_external_url', { url })
 
 // 让原生窗口标题栏跟随应用主题；'system' 表示交回系统
 export const setWindowTheme = (mode: 'light' | 'dark' | 'system'): Promise<void> =>

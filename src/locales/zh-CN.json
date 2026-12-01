@@ -8,7 +8,10 @@
     "add": "添加",
     "search": "搜索",
     "confirm": "确认",
-    "close": "关闭"
+    "close": "关闭",
+    "leaveTitle": "有未保存的修改",
+    "leaveBody": "当前编辑器里有未保存的改动，离开后会丢失。确定离开吗？",
+    "leaveConfirm": "放弃并离开"
   },
   "validation": {
     "saveFailed": "保存失败",
@@ -69,7 +72,9 @@
     "terminalAuto": "自动（优先 Windows Terminal）",
     "terminalWt": "Windows Terminal",
     "terminalConsole": "系统控制台",
-    "terminalHelp": "在主机列表点连接图标时，会在新窗口里执行 ssh 别名。自动模式先尝试 Windows Terminal，检测不到就回退系统控制台。"
+    "terminalHelp": "在主机列表点连接图标时，会在新窗口里执行 ssh 别名。自动模式先尝试 Windows Terminal，检测不到就回退系统控制台。",
+    "repository": "GitHub 仓库",
+    "issues": "问题反馈"
   },
   "hosts": {
     "title": "SSH 主机",
@@ -167,7 +172,18 @@
     "discardConfirm": "放弃并切换",
     "wipeTitle": "确认清空 known_hosts？",
     "wipeBody": "新内容里没有任何有效记录，保存后所有主机的信任记录都会被清空，下次连接需要重新确认指纹。文件会先备份。",
-    "wipeConfirm": "仍然保存"
+    "wipeConfirm": "仍然保存",
+    "saveFailed": "保存失败",
+    "savedWithBackup": "已保存 · 备份：{{path}}",
+    "readonlyBadge": "（只读）",
+    "conflictTitle": "文件已被外部修改",
+    "conflictBody": "这个文件在你编辑期间被其它程序改过了。\n直接保存会覆盖别人的修改，所以先问你一句：",
+    "lockedTitle": "文件正被占用",
+    "lockedBody": "文件被其它程序打开了（常见：记事本、VSCode、杀毒软件）。\n关闭占用它的程序后点「重试」；或者选择「强制写入」直接覆盖。",
+    "reloadFromDisk": "重新加载（丢弃我的修改）",
+    "overwriteDisk": "覆盖磁盘",
+    "retry": "重试",
+    "forceWrite": "强制写入"
   },
   "backups": {
     "title": "备份管理",

@@ -1,13 +1,13 @@
 use super::{SshConfig, HostEntry};
 use super::simple_parser::parse_ssh_config;
 use anyhow::Result;
-use std::path::PathBuf;
+use serde::Serialize;
+use ssh_at_storage::backup::{create_backup_sync, BackupKind};
+use ssh_at_storage::file_io::{self, FileError, TextSnapshot};
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 use tokio::fs;
-
-#[cfg(test)]
-use ssh_at_storage::backup::create_backup;
 
 /// Get the SSH config file path
 fn get_ssh_config_path() -> PathBuf {
@@ -95,16 +95,11 @@ pub async fn load_config() -> Result<SshConfig> {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024) // 32MB stack
         .spawn(move || {
-            eprintln!("[CRUD] Custom thread (32MB stack): reading config file");
             let result = (|| -> Result<SshConfig> {
                 let content = std::fs::read_to_string(&config_path)
                     .map_err(|e| anyhow::anyhow!("Failed to read config: {}", e))?;
-                eprintln!("[CRUD] Custom thread: parsing {} bytes", content.len());
-                let result = parse_ssh_config(&content)?;
-                eprintln!("[CRUD] Custom thread: parsed {} hosts", result.hosts.len());
-                Ok(result)
+                parse_ssh_config(&content)
             })();
-            eprintln!("[CRUD] Custom thread: sending result back");
             let _ = tx.send(result);
         })
         .map_err(|e| anyhow::anyhow!("Failed to spawn thread: {}", e))?;
@@ -118,33 +113,103 @@ pub async fn load_config() -> Result<SshConfig> {
     .map_err(|e| anyhow::anyhow!("Join error: {}", e))?
 }
 
+/// 编辑器保存 config 的结果。`content` 是**规范化后真正落盘**的文本，
+/// 前端要拿它回填编辑器，否则下一次保存的基准会对不上。
+#[derive(Debug, Clone, Serialize)]
+pub struct SaveOutcome {
+    pub path: String,
+    pub content: String,
+    pub hash: String,
+    pub backup_path: Option<String>,
+}
+
+/// 写入 config 的统一入口：冲突检测 → 备份 → 原子替换（带占用识别与重试）。
+fn persist_config(
+    config_path: &Path,
+    content: &str,
+    expect_hash: Option<&str>,
+    force: bool,
+) -> Result<Option<String>, FileError> {
+    let snapshot = file_io::read_text(config_path)?;
+
+    if let Some(expected) = expect_hash {
+        if !expected.is_empty() && snapshot.exists && snapshot.hash != expected {
+            return Err(FileError::new(
+                "CONFLICT",
+                "配置文件已被外部修改，未写入",
+                config_path,
+                Some("选择「重新加载」查看磁盘最新内容，或「覆盖」用当前编辑内容写入"),
+            ));
+        }
+    }
+
+    let backup_path = if snapshot.exists {
+        Some(
+            create_backup_sync(BackupKind::Config, &snapshot.content)
+                .map_err(|e| {
+                    FileError::new(
+                        "BACKUP_FAILED",
+                        format!("写入前备份失败：{e}"),
+                        config_path,
+                        Some("检查 ~/.ssh-at/backups 目录是否可写"),
+                    )
+                })?
+                .file_path,
+        )
+    } else {
+        None
+    };
+
+    file_io::write_text(config_path, content, None, force)?;
+    Ok(backup_path)
+}
+
+/// 读取 config 原文（编辑器用，一次 IPC 到位，不再 parse→serialize 往返）。
+pub fn read_config_text() -> Result<TextSnapshot, FileError> {
+    file_io::read_text(&get_ssh_config_path())
+}
+
+/// 保存编辑器里的 config 文本。
+///
+/// 解析 → 规范化 → 冲突检测 → 备份 → 原子写。解析失败不动磁盘。
+pub fn save_config_text(
+    content: &str,
+    expect_hash: Option<&str>,
+    force: bool,
+) -> Result<SaveOutcome, FileError> {
+    let config_path = get_ssh_config_path();
+
+    let parsed = parse_ssh_config(content).map_err(|e| {
+        FileError::new(
+            "PARSE_ERROR",
+            format!("解析失败：{e}"),
+            &config_path,
+            Some("检查 Host 行与其缩进的选项是否完整"),
+        )
+    })?;
+
+    let normalized = serialize_ssh_config(&parsed).map_err(|e| {
+        FileError::new("PARSE_ERROR", format!("序列化失败：{e}"), &config_path, None)
+    })?;
+
+    let backup_path = persist_config(&config_path, &normalized, expect_hash, force)?;
+
+    Ok(SaveOutcome {
+        path: config_path.display().to_string(),
+        hash: file_io::fingerprint(&normalized),
+        content: normalized,
+        backup_path,
+    })
+}
+
 /// Save SSH config to ~/.ssh/config
 pub async fn save_config(config: SshConfig) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let config_path = get_ssh_config_path();
-
-        // Create backup before saving
-        if config_path.exists() {
-            let content = std::fs::read_to_string(&config_path)?;
-            let rt = tokio::runtime::Runtime::new()?;
-            rt.block_on(async {
-                ssh_at_storage::backup::create_backup(&content).await
-            })?;
-        }
-
-        // Ensure .ssh directory exists
-        if let Some(parent) = config_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
         let content = serialize_ssh_config(&config)?;
-
-        // Atomic write: write to temp file, then rename
-        let temp_path = config_path.with_extension("tmp");
-        std::fs::write(&temp_path, content)?;
-        std::fs::rename(&temp_path, &config_path)?;
-
-        Ok(())
+        persist_config(&config_path, &content, None, false)
+            .map(|_| ())
+            .map_err(|e| anyhow::anyhow!(e.json()))
     })
     .await
     .map_err(|e| anyhow::anyhow!("Join error: {}", e))?
@@ -163,22 +228,9 @@ pub async fn add_host(entry: HostEntry) -> Result<()> {
                 config.hosts.push(entry);
 
                 let config_path = get_ssh_config_path();
-                if config_path.exists() {
-                    let content = std::fs::read_to_string(&config_path)?;
-                    let rt = tokio::runtime::Runtime::new()?;
-                    rt.block_on(async {
-                        ssh_at_storage::backup::create_backup(&content).await
-                    })?;
-                }
-
-                if let Some(parent) = config_path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-
                 let content = serialize_ssh_config(&config)?;
-                let temp_path = config_path.with_extension("tmp");
-                std::fs::write(&temp_path, content)?;
-                std::fs::rename(&temp_path, &config_path)?;
+                persist_config(&config_path, &content, None, false)
+                    .map_err(|e| anyhow::anyhow!(e.json()))?;
 
                 Ok(())
             })();
@@ -210,25 +262,9 @@ pub async fn update_host(name: &str, entry: HostEntry) -> Result<()> {
                     config.hosts[pos] = entry_clone;
 
                     let config_path = get_ssh_config_path();
-
-                    // Create backup before modifying
-                    if config_path.exists() {
-                        let content = std::fs::read_to_string(&config_path)?;
-                        // Create runtime for async backup call
-                        let rt = tokio::runtime::Runtime::new()?;
-                        rt.block_on(async {
-                            ssh_at_storage::backup::create_backup(&content).await
-                        })?;
-                    }
-
-                    if let Some(parent) = config_path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-
                     let content = serialize_ssh_config(&config)?;
-                    let temp_path = config_path.with_extension("tmp");
-                    std::fs::write(&temp_path, content)?;
-                    std::fs::rename(&temp_path, &config_path)?;
+                    persist_config(&config_path, &content, None, false)
+                        .map_err(|e| anyhow::anyhow!(e.json()))?;
 
                     Ok(())
                 } else {
@@ -258,22 +294,9 @@ pub async fn delete_host(name: &str) -> Result<()> {
                 config.hosts.retain(|h| h.host != name);
 
                 let config_path = get_ssh_config_path();
-                if config_path.exists() {
-                    let content = std::fs::read_to_string(&config_path)?;
-                    let rt = tokio::runtime::Runtime::new()?;
-                    rt.block_on(async {
-                        ssh_at_storage::backup::create_backup(&content).await
-                    })?;
-                }
-
-                if let Some(parent) = config_path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-
                 let content = serialize_ssh_config(&config)?;
-                let temp_path = config_path.with_extension("tmp");
-                std::fs::write(&temp_path, content)?;
-                std::fs::rename(&temp_path, &config_path)?;
+                persist_config(&config_path, &content, None, false)
+                    .map_err(|e| anyhow::anyhow!(e.json()))?;
 
                 Ok(())
             })();
@@ -696,7 +719,7 @@ mod tests {
     async fn test_backup_creation() {
         let config_content = "Host test\n  HostName test.com\n";
 
-        let backup_info = create_backup(config_content).await.unwrap();
+        let backup_info = create_backup_sync(BackupKind::Config, config_content).unwrap();
         assert!(!backup_info.file_path.is_empty());
         assert!(backup_info.file_path.contains("backup"));
         assert_eq!(backup_info.host_count, 1);

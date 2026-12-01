@@ -156,6 +156,16 @@ function BackupsPage() {
                         {formatTimestamp(backup.timestamp)}
                       </Typography>
                       <Chip
+                        label={
+                          backup.kind === 'known_hosts'
+                            ? t('config.fileKnownHosts')
+                            : t('config.fileConfig')
+                        }
+                        size="small"
+                        color={backup.kind === 'known_hosts' ? 'default' : 'secondary'}
+                        variant="outlined"
+                      />
+                      <Chip
                         label={`${backup.host_count} ${t('backups.hosts')}`}
                         size="small"
                         color="primary"

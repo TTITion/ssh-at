@@ -107,4 +107,7 @@ impl HostEntry {
 }
 
 // Re-export CRUD functions
-pub use crud::{load_config, load_config_sync, save_config, add_host, update_host, delete_host, search_hosts, serialize_ssh_config};
+pub use crud::{
+    add_host, delete_host, load_config, load_config_sync, read_config_text, save_config,
+    save_config_text, search_hosts, serialize_ssh_config, update_host, SaveOutcome,
+};

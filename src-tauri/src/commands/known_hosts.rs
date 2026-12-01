@@ -1,6 +1,6 @@
 use ssh_at_core::config::load_config;
 use ssh_at_core::knownhosts::{
-    apply_ops, load_known_hosts, read_raw, remove_known_hosts, write_raw, KnownHostOp,
+    apply_ops, load_known_hosts, read_raw, remove_known_hosts, write_raw_guarded, KnownHostOp,
     KnownHostTarget, KnownHostsReport, RawFile, RemovalOutcome, WriteOutcome,
 };
 
@@ -110,11 +110,14 @@ pub async fn read_known_hosts_text() -> Result<RawFile, String> {
 /// 覆盖写入 known_hosts 原文。
 ///
 /// 内容非法直接拒绝；若会清空全部记录，需要 `allow_empty = true`
-/// 由前端在二次确认后传入。
+/// 由前端在二次确认后传入。`expect_hash` 为读取时的指纹，
+/// 磁盘内容变了会返回 CONFLICT，`force` 表示用户已选择强制写入。
 #[tauri::command]
 pub async fn write_known_hosts_text(
     content: String,
     allow_empty: bool,
+    expect_hash: Option<String>,
+    force: Option<bool>,
 ) -> Result<WriteOutcome, String> {
     if content.len() > MAX_RAW_BYTES {
         return Err(format!(
@@ -124,7 +127,9 @@ pub async fn write_known_hosts_text(
         ));
     }
 
-    tokio::task::spawn_blocking(move || write_raw(&content, allow_empty))
-        .await
-        .map_err(|e| format!("Join error: {}", e))?
+    tokio::task::spawn_blocking(move || {
+        write_raw_guarded(&content, allow_empty, expect_hash.as_deref(), force.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("Join error: {}", e))?
 }

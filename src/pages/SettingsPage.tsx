@@ -15,8 +15,12 @@ import {
 } from '@mui/material'
 import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { GitHub, BugReport } from '@mui/icons-material'
 import { useThemeMode } from '../contexts/ThemeContext'
-import { openConfigDir, getAppVersion, loadSettings, saveSettings, type AppSettings, type TerminalPreference } from '../api/tauri'
+import { openConfigDir, getAppVersion, loadSettings, saveSettings, openExternalUrl, type AppSettings, type TerminalPreference } from '../api/tauri'
+
+const REPO_URL = 'https://github.com/TTITion/ssh-at'
+const ISSUES_URL = 'https://github.com/TTITion/ssh-at/issues'
 
 function SettingsPage() {
   const [autoBackup, setAutoBackup] = useState(true)
@@ -83,28 +87,38 @@ function SettingsPage() {
             {t('settings.appearance')}
           </Typography>
 
-          <FormControl component="fieldset" sx={{ mb: 3 }}>
-            <FormLabel component="legend">{t('settings.themeMode')}</FormLabel>
-            <RadioGroup
-              value={themeMode}
-              onChange={(e) => setThemeMode(e.target.value as 'light' | 'dark' | 'system')}
-            >
-              <FormControlLabel value="system" control={<Radio />} label={t('settings.themeSystem')} />
-              <FormControlLabel value="light" control={<Radio />} label={t('settings.themeLight')} />
-              <FormControlLabel value="dark" control={<Radio />} label={t('settings.themeDark')} />
-            </RadioGroup>
-          </FormControl>
+          {/* 主题与语言分两列，列间距 48px；窄屏自动堆叠 */}
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' },
+              columnGap: 6,
+              rowGap: 3,
+            }}
+          >
+            <FormControl component="fieldset">
+              <FormLabel component="legend">{t('settings.themeMode')}</FormLabel>
+              <RadioGroup
+                value={themeMode}
+                onChange={(e) => setThemeMode(e.target.value as 'light' | 'dark' | 'system')}
+              >
+                <FormControlLabel value="system" control={<Radio />} label={t('settings.themeSystem')} />
+                <FormControlLabel value="light" control={<Radio />} label={t('settings.themeLight')} />
+                <FormControlLabel value="dark" control={<Radio />} label={t('settings.themeDark')} />
+              </RadioGroup>
+            </FormControl>
 
-          <FormControl component="fieldset">
-            <FormLabel component="legend">{t('settings.language')}</FormLabel>
-            <RadioGroup
-              value={i18n.language}
-              onChange={(e) => handleLanguageChange(e.target.value)}
-            >
-              <FormControlLabel value="zh-CN" control={<Radio />} label={t('settings.languageChinese')} />
-              <FormControlLabel value="en-US" control={<Radio />} label={t('settings.languageEnglish')} />
-            </RadioGroup>
-          </FormControl>
+            <FormControl component="fieldset">
+              <FormLabel component="legend">{t('settings.language')}</FormLabel>
+              <RadioGroup
+                value={i18n.language}
+                onChange={(e) => handleLanguageChange(e.target.value)}
+              >
+                <FormControlLabel value="zh-CN" control={<Radio />} label={t('settings.languageChinese')} />
+                <FormControlLabel value="en-US" control={<Radio />} label={t('settings.languageEnglish')} />
+              </RadioGroup>
+            </FormControl>
+          </Box>
         </CardContent>
       </Card>
 
@@ -240,6 +254,25 @@ function SettingsPage() {
           <Typography variant="body2" color="text.secondary" paragraph>
             {t('settings.version')}: {version}
           </Typography>
+
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 1 }}>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<GitHub />}
+              onClick={() => void openExternalUrl(REPO_URL)}
+            >
+              {t('settings.repository')}
+            </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<BugReport />}
+              onClick={() => void openExternalUrl(ISSUES_URL)}
+            >
+              {t('settings.issues')}
+            </Button>
+          </Box>
 
           <Divider sx={{ my: 2 }} />
 

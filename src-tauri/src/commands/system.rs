@@ -175,6 +175,246 @@ fn windows_terminal_installed() -> bool {
         || local.join("Microsoft").join("Windows Terminal").is_dir()
 }
 
+/// Windows Terminal 的可执行文件。
+///
+/// 直接从已知目录找：从开始菜单启动的应用，PATH 里不一定有 `WindowsApps`。
+#[cfg(target_os = "windows")]
+fn wt_path() -> Option<PathBuf> {
+    let local = dirs::data_local_dir()?;
+
+    let alias = local
+        .join("Microsoft")
+        .join("WindowsApps")
+        .join("wt.exe");
+    if alias.is_file() {
+        return Some(alias);
+    }
+
+    let packages = PathBuf::from(r"C:\Program Files\WindowsApps");
+    if let Ok(entries) = std::fs::read_dir(&packages) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("Microsoft.WindowsTerminal_") {
+                let candidate = entry.path().join("wt.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    find_in_path("wt.exe")
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellKind {
+    PowerShell,
+    Cmd,
+    Unknown,
+}
+
+/// Windows Terminal 的默认 profile：名字用于 `-p`，commandline 用于还原 shell。
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone)]
+struct TerminalProfile {
+    name: String,
+    shell: Option<String>,
+    kind: ShellKind,
+}
+
+/// 去掉 JSONC 里的 `//` 与 `/* */` 注释，字符串内部原样保留。
+#[cfg(target_os = "windows")]
+fn strip_json_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+
+        if ch == '/' {
+            match chars.peek() {
+                Some('/') => {
+                    for next in chars.by_ref() {
+                        if next == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some('*') => {
+                    chars.next();
+                    let mut prev = '\0';
+                    for next in chars.by_ref() {
+                        if prev == '*' && next == '/' {
+                            break;
+                        }
+                        prev = next;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        out.push(ch);
+    }
+
+    out
+}
+
+/// 去掉对象/数组末尾多余逗号（WT 生成的配置允许尾逗号，serde_json 不允许）。
+#[cfg(target_os = "windows")]
+fn strip_trailing_commas(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (index, &ch) in chars.iter().enumerate() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+
+        if ch == ',' {
+            let mut next = index + 1;
+            while next < chars.len() && chars[next].is_whitespace() {
+                next += 1;
+            }
+            if next < chars.len() && (chars[next] == '}' || chars[next] == ']') {
+                continue;
+            }
+        }
+
+        out.push(ch);
+    }
+
+    out
+}
+
+/// 取 commandline 的第一个可执行文件，兼容带引号的绝对路径。
+#[cfg(target_os = "windows")]
+fn first_token(commandline: &str) -> Option<String> {
+    let trimmed = commandline.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        return rest.find('"').map(|end| rest[..end].to_string());
+    }
+    trimmed.split_whitespace().next().map(str::to_string)
+}
+
+#[cfg(target_os = "windows")]
+fn classify_shell(shell: &str) -> ShellKind {
+    let lower = shell.to_ascii_lowercase();
+    if lower.ends_with("pwsh.exe") || lower.ends_with("powershell.exe") {
+        ShellKind::PowerShell
+    } else if lower.ends_with("cmd.exe") {
+        ShellKind::Cmd
+    } else {
+        ShellKind::Unknown
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn parse_terminal_profile(text: &str) -> Option<TerminalProfile> {
+    let cleaned = strip_trailing_commas(&strip_json_comments(text));
+    let value: serde_json::Value = serde_json::from_str(&cleaned).ok()?;
+    let profiles = value.get("profiles")?;
+
+    let list = if let Some(items) = profiles.as_array() {
+        items.clone()
+    } else {
+        profiles.get("list")?.as_array()?.clone()
+    };
+
+    let default_guid = profiles
+        .get("defaultProfile")
+        .and_then(|item| item.as_str());
+
+    let chosen = default_guid
+        .and_then(|guid| {
+            list.iter()
+                .find(|item| item.get("guid").and_then(|v| v.as_str()) == Some(guid))
+        })
+        .or_else(|| {
+            list.iter().find(|item| {
+                !item
+                    .get("hidden")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            })
+        })?;
+
+    let name = chosen.get("name")?.as_str()?.to_string();
+    let commandline = chosen
+        .get("commandline")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let shell = first_token(commandline);
+    let kind = shell.as_deref().map(classify_shell).unwrap_or(ShellKind::Unknown);
+
+    Some(TerminalProfile { name, shell, kind })
+}
+
+/// 找到当前默认 profile（优先 stable，其次 preview）。
+#[cfg(target_os = "windows")]
+fn resolve_terminal_profile() -> Option<TerminalProfile> {
+    let local = dirs::data_local_dir()?;
+
+    for pkg in [
+        "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+        "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe",
+    ] {
+        let settings = local
+            .join("Packages")
+            .join(pkg)
+            .join("LocalState")
+            .join("settings.json");
+        if let Ok(text) = std::fs::read_to_string(&settings) {
+            if let Some(profile) = parse_terminal_profile(&text) {
+                return Some(profile);
+            }
+        }
+    }
+
+    None
+}
+
 #[cfg(target_os = "windows")]
 fn launch_ssh(alias: &str, mode: &str) -> Result<SessionLaunch, String> {
     use std::os::windows::process::CommandExt;
@@ -241,13 +481,39 @@ fn try_windows_terminal(alias: &str) -> Result<Option<SessionLaunch>, String> {
         return Ok(None);
     }
 
-    let Some(wt) = find_in_path("wt.exe") else {
+    let Some(wt) = wt_path() else {
         return Ok(None);
     };
 
+    let profile = resolve_terminal_profile();
+
     let mut cmd = Command::new(wt);
-    // -w 0：已有窗口就在其中开标签页，没有则新开窗口
-    cmd.args(["-w", "0", "nt", "ssh", alias]);
+    // -w 0：已有窗口就在其中新开标签页，没有窗口则新建
+    cmd.arg("-w").arg("0").arg("new-tab");
+
+    if let Some(profile) = &profile {
+        cmd.arg("-p").arg(&profile.name);
+    }
+    cmd.arg("--title").arg(format!("ssh {alias}"));
+
+    // 关键：不要直接起 ssh.exe，要在 profile 的 shell 里跑，
+    // 否则 PowerShell profile（oh-my-posh 等）不会加载。
+    match profile.as_ref().map(|p| (p.kind, p.shell.clone())) {
+        Some((ShellKind::PowerShell, Some(shell))) => {
+            cmd.arg(shell)
+                .arg("-NoLogo")
+                .arg("-NoExit")
+                .arg("-Command")
+                .arg(format!("ssh {alias}"));
+        }
+        Some((ShellKind::Cmd, Some(shell))) => {
+            cmd.arg(shell).arg("/k").arg(format!("ssh {alias}"));
+        }
+        _ => {
+            cmd.arg("ssh").arg(alias);
+        }
+    }
+
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     let mut child = match cmd.spawn() {
@@ -255,31 +521,29 @@ fn try_windows_terminal(alias: &str) -> Result<Option<SessionLaunch>, String> {
         Err(_) => return Ok(None),
     };
 
-    // wt.exe 是单实例启动器：交接成功后通常立刻以 0 退出，
-    // 所以要等一小会儿看退出码，而不是等它「活着」。
-    std::thread::sleep(Duration::from_millis(700));
+    // wt.exe 是单实例启动器：交接成功后通常立刻以 0 退出。
+    // 250ms 足够判断「明显失败」，又不会让点击明显迟滞。
+    std::thread::sleep(Duration::from_millis(250));
+
+    let launched = SessionLaunch {
+        terminal: "windows-terminal".to_string(),
+        fell_back: false,
+        message: profile.as_ref().map(|p| {
+            format!(
+                "已在 Windows Terminal 的「{}」配置中新开标签页",
+                p.name
+            )
+        }),
+    };
 
     match child.try_wait() {
-        Ok(Some(status)) => {
-            if status.success() {
-                Ok(Some(SessionLaunch {
-                    terminal: "windows-terminal".to_string(),
-                    fell_back: false,
-                    message: None,
-                }))
-            } else {
-                Err(format!(
-                    "Windows Terminal 启动失败（退出码 {:?}），已回退到系统控制台",
-                    status.code()
-                ))
-            }
-        }
-        // 还在运行：说明终端正在拉起，视为成功
-        Ok(None) => Ok(Some(SessionLaunch {
-            terminal: "windows-terminal".to_string(),
-            fell_back: false,
-            message: None,
-        })),
+        Ok(Some(status)) if status.success() => Ok(Some(launched)),
+        Ok(Some(status)) => Err(format!(
+            "Windows Terminal 启动失败（退出码 {:?}），已回退到系统控制台",
+            status.code()
+        )),
+        // 还在运行：终端正在拉起，视为成功
+        Ok(None) => Ok(Some(launched)),
         Err(_) => Ok(None),
     }
 }
@@ -297,4 +561,49 @@ fn launch_ssh(alias: &str, _mode: &str) -> Result<SessionLaunch, String> {
         fell_back: false,
         message: Some("当前平台未集成终端窗口，已直接启动 ssh".to_string()),
     })
+}
+
+/// 允许打开的链接：固定白名单，不接受前端传入任意 URL。
+const ALLOWED_URLS: [&str; 2] = [
+    "https://github.com/TTITion/ssh-at",
+    "https://github.com/TTITion/ssh-at/issues",
+];
+
+/// 用系统默认浏览器打开仓库/反馈页。
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    if !ALLOWED_URLS.contains(&url.as_str()) {
+        return Err("该链接不在允许列表内".to_string());
+    }
+
+    tokio::task::spawn_blocking(move || open_url(&url))
+        .await
+        .map_err(|e| format!("Join error: {e}"))?
+}
+
+#[cfg(target_os = "windows")]
+fn open_url(url: &str) -> Result<(), String> {
+    Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开链接失败: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn open_url(url: &str) -> Result<(), String> {
+    Command::new("open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开链接失败: {e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_url(url: &str) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开链接失败: {e}"))
 }
