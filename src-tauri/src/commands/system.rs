@@ -561,9 +561,11 @@ fn parse_terminal_profile(text: &str) -> Option<TerminalProfile> {
         profiles.get("list")?.as_array()?.clone()
     };
 
-    let default_guid = profiles
+    // WT 1.x 把 defaultProfile 放在配置顶层；老版本/部分配置放在 profiles 内。两处都兼容。
+    let default_guid = value
         .get("defaultProfile")
-        .and_then(|item| item.as_str());
+        .and_then(|item| item.as_str())
+        .or_else(|| profiles.get("defaultProfile").and_then(|item| item.as_str()));
 
     let chosen = default_guid
         .and_then(|guid| {
