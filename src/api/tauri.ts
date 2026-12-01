@@ -295,31 +295,13 @@ export const openExternalUrl = (url: string): Promise<void> =>
 export const setWindowTheme = (mode: 'light' | 'dark' | 'system'): Promise<void> =>
   invoke('set_window_theme', { mode })
 
-export interface SessionLaunch {
-  /** windows-terminal / console / direct */
-  terminal: string
-  fell_back: boolean
-  message: string | null
-}
-
-/** 在新终端里打开 `ssh <alias>`（不经过 shell）。 */
-export const openSshSession = (
-  alias: string,
-  terminal?: string
-): Promise<SessionLaunch> =>
-  invoke('open_ssh_session', { alias, terminal })
-
 // Settings operations
-export type TerminalPreference = 'auto' | 'wt' | 'console'
-
 export interface AppSettings {
   auto_backup: boolean
   backup_limit: number
   confirm_delete: boolean
   /** 点窗口关闭按钮时最小化到托盘（false = 直接退出） */
   close_to_tray: boolean
-  /** 「连接」时用哪个终端 */
-  terminal: TerminalPreference
 }
 
 export const loadSettings = (): Promise<AppSettings> =>

@@ -17,7 +17,7 @@ import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitHub, BugReport } from '@mui/icons-material'
 import { useThemeMode } from '../contexts/ThemeContext'
-import { openConfigDir, getAppVersion, loadSettings, saveSettings, openExternalUrl, type AppSettings, type TerminalPreference } from '../api/tauri'
+import { openConfigDir, getAppVersion, loadSettings, saveSettings, openExternalUrl, type AppSettings } from '../api/tauri'
 
 const REPO_URL = 'https://github.com/TTITion/ssh-at'
 const ISSUES_URL = 'https://github.com/TTITion/ssh-at/issues'
@@ -27,7 +27,6 @@ function SettingsPage() {
   const [backupLimit, setBackupLimit] = useState(10)
   const [confirmDelete, setConfirmDelete] = useState(true)
   const [closeToTray, setCloseToTray] = useState(true)
-  const [terminal, setTerminal] = useState<TerminalPreference>('auto')
   const [version, setVersion] = useState('—')
   const { themeMode, setThemeMode } = useThemeMode()
   const { t, i18n } = useTranslation()
@@ -46,7 +45,6 @@ function SettingsPage() {
       setBackupLimit(settings.backup_limit)
       setConfirmDelete(settings.confirm_delete)
       setCloseToTray(settings.close_to_tray ?? true)
-      setTerminal(settings.terminal ?? 'auto')
     }).catch((error) => {
       console.error('Failed to load settings:', error)
     })
@@ -59,7 +57,6 @@ function SettingsPage() {
       backup_limit: backupLimit,
       confirm_delete: confirmDelete,
       close_to_tray: closeToTray,
-      terminal,
       ...updates,
     }
 
@@ -181,37 +178,6 @@ function SettingsPage() {
             }
             label={t('settings.confirmDelete')}
           />
-        </CardContent>
-      </Card>
-
-      <Card sx={{ mb: 2 }}>
-        <CardContent>
-          <Typography variant="h6" gutterBottom>
-            {t('settings.connectionSettings')}
-          </Typography>
-
-          <FormControl component="fieldset">
-            <FormLabel component="legend">{t('settings.terminal')}</FormLabel>
-            <RadioGroup
-              value={terminal}
-              onChange={(e) => {
-                const next = e.target.value as TerminalPreference
-                setTerminal(next)
-                handleSaveSettings({ terminal: next })
-              }}
-            >
-              <FormControlLabel value="auto" control={<Radio />} label={t('settings.terminalAuto')} />
-              <FormControlLabel value="wt" control={<Radio />} label={t('settings.terminalWt')} />
-              <FormControlLabel
-                value="console"
-                control={<Radio />}
-                label={t('settings.terminalConsole')}
-              />
-            </RadioGroup>
-            <Typography variant="caption" color="text.secondary" sx={{ mt: 1 }}>
-              {t('settings.terminalHelp')}
-            </Typography>
-          </FormControl>
         </CardContent>
       </Card>
 

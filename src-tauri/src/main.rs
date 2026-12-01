@@ -163,7 +163,6 @@ fn main() {
             system::open_config_dir,
             system::app_version,
             system::set_window_theme,
-            system::open_ssh_session,
             system::open_external_url,
             known_hosts::list_known_hosts,
             known_hosts::remove_known_hosts_entries,

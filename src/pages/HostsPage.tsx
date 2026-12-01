@@ -36,7 +36,6 @@ import {
   Edit,
   Refresh,
   Search,
-  Terminal,
 } from '@mui/icons-material'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -48,7 +47,6 @@ import {
   updateHost,
   loadSettings,
   listKnownHosts,
-  openSshSession,
   parseAppError,
   removeKnownHosts,
   type HostEntry,
@@ -76,7 +74,6 @@ function HostsPage() {
   const [pendingDelete, setPendingDelete] = useState<HostEntry | null>(null)
   const [alsoCleanKnown, setAlsoCleanKnown] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [connecting, setConnecting] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const { showToast, toastElement } = useToast()
   const queryClient = useQueryClient()
@@ -195,29 +192,6 @@ function HostsPage() {
     } else {
       setSortKey(key)
       setSortAsc(true)
-    }
-  }
-
-  const terminalLabel = (id: string) => {
-    if (id === 'windows-terminal') return t('hosts.terminalWt')
-    if (id === 'console') return t('hosts.terminalConsole')
-    return id
-  }
-
-  const handleConnect = async (host: HostEntry) => {
-    if (connecting) return
-    setConnecting(host.host)
-    try {
-      const launch = await openSshSession(host.host)
-      if (launch.message) {
-        showToast(launch.message, launch.fell_back ? 'info' : 'success')
-      } else {
-        showToast(t('hosts.connectOpened', { terminal: terminalLabel(launch.terminal) }))
-      }
-    } catch (error) {
-      showToast(t('hosts.connectFailed', { error: parseAppError(error).message }), 'error')
-    } finally {
-      window.setTimeout(() => setConnecting(null), 800)
     }
   }
 
@@ -562,7 +536,6 @@ function HostsPage() {
                   <TableRow
                     key={`${host.host}-${index}`}
                     hover
-                    onDoubleClick={() => handleConnect(host)}
                     sx={{ '&:last-child td': { border: 0 } }}
                   >
                     <TableCell sx={{ py: 1.5 }}>
@@ -605,18 +578,6 @@ function HostsPage() {
                       </Box>
                     </TableCell>
                     <TableCell align="right" sx={{ py: 1.5 }}>
-                      <Tooltip title={t('hosts.connect')}>
-                        <span>
-                          <IconButton
-                            size="small"
-                            color="primary"
-                            onClick={() => handleConnect(host)}
-                            disabled={connecting === host.host}
-                          >
-                            <Terminal fontSize="small" />
-                          </IconButton>
-                        </span>
-                      </Tooltip>
                       <Tooltip title={t('hosts.copyCommand')}>
                         <IconButton
                           size="small"

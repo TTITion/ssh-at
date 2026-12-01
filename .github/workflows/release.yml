@@ -97,13 +97,10 @@ jobs:
 
             ### 本次改动
 
-            **修复**
+            **移除**
 
-            - **连接主机报 0x80070002**：根因是 Windows Terminal 1.x 的已知 bug（microsoft/terminal#12597）：
-              默认 profile 设了 `elevate:true` 时，传给它的 commandline 会被整段加引号后交给 CreateProcess，
-              于是 `ssh.exe tt` 被当成一个可执行文件名。现在会复用默认 profile 的 shell 配置，
-              在 WT 设置里注入一个 `elevate:false` 的隐藏 `SSH-AT` profile（首次写入前自动备份设置文件），
-              并用 PowerShell `-EncodedCommand` 传单个无空格 token；oh-my-posh 等 prompt 配置照常生效。
+            - **「连接主机」功能已移除**：主机列表不再提供「连接」按钮，也不再读写 Windows Terminal 配置。
+              如需连接主机，复制 `ssh <别名>` 命令后在终端自行执行。
 
             ### 隐私说明
             应用不包含遥测、崩溃上报、更新检查或任何上传行为；运行期不发起外部网络请求。
@@ -113,7 +110,6 @@ jobs:
             - known_hosts 中哈希形式的记录（`|1|...`）无法反解主机名，只统计数量，也不会被删除操作影响。
             - 删除 known_hosts 记录只影响本机 `~/.ssh/known_hosts`，不会改动 SSH 配置里的 Host。
             - `IdentityFile` 指向 `~/.ssh`、`~/.ssh-at/creds` 之外的密钥，无法删除 / 复制公钥 / 取指纹。
-            - 「连接」目前只集成了 Windows 终端；其它平台会直接启动 ssh 而不弹新窗口。
             - 保存 SSH 配置时会统一格式（重排选项、丢弃非 Host 行的注释），这是有意为之。
             - 「同类型重复只保留最后一条」按文件行序推断新旧（known_hosts 本身没有时间戳），属于启发式判断。
           draft: false
