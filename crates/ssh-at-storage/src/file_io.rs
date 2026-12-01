@@ -180,6 +180,22 @@ pub fn write_text(
         return Err(classify(&e, path));
     }
 
+    // 二次校验：从开头读取快照到真正 rename 之间，若外部改了文件就拒绝覆盖。
+    // 无法彻底消除 TOCTOU，但把「读-比」与「写」之间的窗口压到最小。
+    let latest = read_text(path)?;
+    if latest.exists != current.exists
+        || latest.hash != current.hash
+        || latest.mtime_ms != current.mtime_ms
+    {
+        let _ = fs::remove_file(&temp);
+        return Err(FileError::new(
+            "CONFLICT",
+            "文件在保存过程中被外部修改，未覆盖",
+            path,
+            Some("重新加载查看磁盘最新内容后再保存"),
+        ));
+    }
+
     // 杀毒软件/索引器会在文件刚写入时短暂持有句柄，重试几次通常就过了。
     let mut last: Option<std::io::Error> = None;
     for attempt in 0..4 {
