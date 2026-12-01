@@ -16,6 +16,7 @@ import { Save, RestorePage } from '@mui/icons-material'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import '../monaco-setup'
 import Editor from '@monaco-editor/react'
 import { useThemeMode } from '../contexts/ThemeContext'
 import { useUnsaved } from '../contexts/UnsavedContext'
@@ -433,11 +434,19 @@ function ConfigEditorPage() {
       {/* 保存受阻：冲突 / 被占用 / 只读 */}
       <Dialog open={Boolean(issue && issue.kind !== 'error')} onClose={() => setIssue(null)}>
         <DialogTitle>
-          {issue?.kind === 'conflict' ? t('config.conflictTitle') : t('config.lockedTitle')}
+          {issue?.kind === 'conflict'
+            ? t('config.conflictTitle')
+            : issue?.kind === 'readonly'
+              ? t('config.readonlyTitle')
+              : t('config.lockedTitle')}
         </DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ whiteSpace: 'pre-wrap' }}>
-            {issue?.kind === 'conflict' ? t('config.conflictBody') : t('config.lockedBody')}
+            {issue?.kind === 'conflict'
+              ? t('config.conflictBody')
+              : issue?.kind === 'readonly'
+                ? t('config.readonlyBody')
+                : t('config.lockedBody')}
           </DialogContentText>
           {issue?.message && (
             <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.5 }}>

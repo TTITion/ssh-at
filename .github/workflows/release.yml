@@ -51,6 +51,21 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      # 防止 tag 与配置文件版本号不一致，产出「名实不符」的安装包
+      - name: Verify version matches tag
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="${RELEASE_TAG#v}"
+          actual=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::tag $RELEASE_TAG 与 tauri.conf.json 版本 $actual 不一致"
+            echo "请同步 package.json / Cargo.toml / tauri.conf.json 后再发版"
+            exit 1
+          fi
+          echo "版本一致：$actual"
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -65,16 +80,16 @@ jobs:
       # 只出 NSIS 安装包（targets 已在 tauri.conf.json 里限定为 nsis），
       # 不再产出 WiX 的 msi，也就没有那个 _en-US 后缀的文件。
       - name: Build Tauri app
-        run: pnpm tauri build --features custom-protocol
+        run: pnpm tauri build --features custom-protocol -- --locked
 
       - name: Generate SHA256 checksums
         shell: bash
         run: |
           set -euo pipefail
-          find target/release/bundle/nsis -name '*.exe' -print0 |
-            while IFS= read -r -d '' f; do
-              sha256sum "$f" > "${f}-sha256sum.txt"
-            done
+          cd target/release/bundle/nsis
+          for f in *.exe; do
+            sha256sum "$f" > "${f}-sha256sum.txt"
+          done
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -94,13 +109,6 @@ jobs:
 
             > 只提供一个安装包：`SSH-AT_x.y.z_x64-setup.exe`（NSIS）。
             > 不再产出 msi，安装时若 SmartScreen 提示"未知发布者"，选"更多信息 → 仍要运行"。
-
-            ### 本次改动
-
-            **移除**
-
-            - **「连接主机」功能已移除**：主机列表不再提供「连接」按钮，也不再读写 Windows Terminal 配置。
-              如需连接主机，复制 `ssh <别名>` 命令后在终端自行执行。
 
             ### 隐私说明
             应用不包含遥测、崩溃上报、更新检查或任何上传行为；运行期不发起外部网络请求。

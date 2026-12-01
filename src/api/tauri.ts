@@ -34,7 +34,7 @@ export interface SshConfig {
 export interface KeyInfo {
   path: string
   key_type: string
-  fingerprint: string
+  fingerprint?: string
   comment?: string
   size?: number
   created?: string

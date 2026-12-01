@@ -42,11 +42,10 @@ export default defineConfig({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**", "**/target/**", "**/clash-verge-rev/**"],
+      ignored: ["**/src-tauri/**", "**/target/**"],
     },
   },
   optimizeDeps: {
     entries: ['index.html'],
-    exclude: ['clash-verge-rev'],
   },
 })

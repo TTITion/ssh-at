@@ -335,6 +335,8 @@ function KnownHostsDialog({
         severity: 'error',
         message: t('knownHosts.removeFailed', { error: String(error) }),
       })
+      // 失败时也刷新，确保界面与磁盘实际状态一致
+      onRemoved()
     } finally {
       setBusy(false)
       setPending(null)
@@ -343,11 +345,8 @@ function KnownHostsDialog({
 
   const summaryText = (() => {
     if (!pending) return ''
-    const limit = 5
-    const parts = pending.summary.split('\u0000').filter(Boolean)
-    const head = parts.slice(0, limit).join('、')
-    if (parts.length <= limit) return head
-    return `${head} ${t('knownHosts.confirmMore', { count: parts.length - limit })}`
+    // 完整列出所有待删主机：删除不可逆，用户需要能核对整个清单
+    return pending.summary.split('\u0000').filter(Boolean).join('、')
   })()
 
   return (

@@ -23,7 +23,7 @@ function KeysPage() {
   const queryClient = useQueryClient()
   const { t } = useTranslation()
 
-  const { data: keys, isLoading, refetch } = useQuery({
+  const { data: keys, isLoading, refetch, error } = useQuery({
     queryKey: ['sshKeys'],
     queryFn: scanSshKeys,
     enabled: true, // Re-enabled after fixing stack overflow
@@ -47,6 +47,7 @@ function KeysPage() {
     mutationFn: (path: string) => deleteSshKey(path),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['sshKeys'] })
+      alert(t('keys.deleteSuccess'))
     },
     onError: (error: any) => {
       const errorMsg = error?.message || error?.toString() || 'Unknown error'
@@ -79,7 +80,7 @@ function KeysPage() {
     try {
       const publicKeyContent = await readPublicKey(key.path)
       await writeText(publicKeyContent)
-      // TODO: 可以添加成功提示 snackbar
+      alert(t('keys.copied'))
     } catch (error) {
       console.error('[KeysPage] Copy public key failed:', error)
       const errorMsg = error instanceof Error ? error.message : String(error)
@@ -134,6 +135,14 @@ function KeysPage() {
 
       {isLoading ? (
         <Typography>{t('keys.loading')}</Typography>
+      ) : error ? (
+        <Card>
+          <CardContent>
+            <Typography color="error" align="center">
+              {t('keys.loadFailed')}: {error instanceof Error ? error.message : String(error)}
+            </Typography>
+          </CardContent>
+        </Card>
       ) : keys && keys.length > 0 ? (
         <Grid container spacing={2}>
           {keys.map((key: KeyInfo) => (
@@ -144,7 +153,7 @@ function KeysPage() {
                     <Box sx={{ flex: 1 }}>
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                         <Typography variant="h6" component="div">
-                          {key.path.split('/').pop()}
+                          {key.path.split(/[\\/]/).pop()}
                         </Typography>
                         <Chip
                           label={key.key_type}

@@ -1,14 +1,16 @@
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Drawer, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Typography } from '@mui/material'
 import { Computer, VpnKey, Backup, Settings, Code, Terminal } from '@mui/icons-material'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import HostsPage from '../pages/HostsPage'
 import KeysPage from '../pages/KeysPage'
 import BackupsPage from '../pages/BackupsPage'
 import SettingsPage from '../pages/SettingsPage'
-import ConfigEditorPage from '../pages/ConfigEditorPage'
 import { useUnsaved } from '../contexts/UnsavedContext'
+
+// 编辑器页面（含 Monaco）按需加载，避免约 4MB 的 Monaco 打进首屏主包
+const ConfigEditorPage = lazy(() => import('../pages/ConfigEditorPage'))
 
 const drawerWidth = 240
 
@@ -109,7 +111,20 @@ function Layout() {
         <Routes>
           <Route path="/" element={<HostsPage />} />
           <Route path="/keys" element={<KeysPage />} />
-          <Route path="/editor" element={<ConfigEditorPage />} />
+          <Route
+            path="/editor"
+            element={
+              <Suspense
+                fallback={
+                  <Box sx={{ p: 4 }}>
+                    <Typography>{t('common.loading')}</Typography>
+                  </Box>
+                }
+              >
+                <ConfigEditorPage />
+              </Suspense>
+            }
+          />
           <Route path="/backups" element={<BackupsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>

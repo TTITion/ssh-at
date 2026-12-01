@@ -11,7 +11,8 @@
     "close": "关闭",
     "leaveTitle": "有未保存的修改",
     "leaveBody": "当前编辑器里有未保存的改动，离开后会丢失。确定离开吗？",
-    "leaveConfirm": "放弃并离开"
+    "leaveConfirm": "放弃并离开",
+    "loading": "加载中…"
   },
   "validation": {
     "saveFailed": "保存失败",
@@ -137,7 +138,10 @@
     "deleteConfirm": "确定要删除密钥 \"{{keyName}}\" 吗？",
     "deleteConfirmTitle": "确认删除",
     "deleteFailed": "密钥删除失败",
-    "copyFailed": "复制公钥失败"
+    "deleteSuccess": "密钥已删除",
+    "loadFailed": "加载密钥失败",
+    "copyFailed": "复制公钥失败",
+    "copied": "公钥已复制到剪贴板"
   },
   "config": {
     "title": "配置编辑器",
@@ -170,6 +174,8 @@
     "conflictBody": "这个文件在你编辑期间被其它程序改过了。\n直接保存会覆盖别人的修改，所以先问你一句：",
     "lockedTitle": "文件正被占用",
     "lockedBody": "文件被其它程序打开了（常见：记事本、VSCode、杀毒软件）。\n关闭占用它的程序后点「重试」；或者选择「强制写入」直接覆盖。",
+    "readonlyTitle": "文件是只读的",
+    "readonlyBody": "文件带只读属性，无法写入。\n右键文件 → 属性 → 取消「只读」后再试。",
     "reloadFromDisk": "重新加载（丢弃我的修改）",
     "overwriteDisk": "覆盖磁盘",
     "retry": "重试",

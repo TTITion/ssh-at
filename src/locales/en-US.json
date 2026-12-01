@@ -11,7 +11,8 @@
     "close": "Close",
     "leaveTitle": "Unsaved changes",
     "leaveBody": "The editor has unsaved changes that will be lost if you leave. Leave anyway?",
-    "leaveConfirm": "Discard and leave"
+    "leaveConfirm": "Discard and leave",
+    "loading": "Loading…"
   },
   "validation": {
     "saveFailed": "Save failed",
@@ -137,7 +138,10 @@
     "deleteConfirm": "Delete key \"{{keyName}}\"?",
     "deleteConfirmTitle": "Confirm Delete",
     "deleteFailed": "Key deletion failed",
-    "copyFailed": "Failed to copy public key"
+    "deleteSuccess": "Key deleted",
+    "loadFailed": "Failed to load keys",
+    "copyFailed": "Failed to copy public key",
+    "copied": "Public key copied to clipboard"
   },
   "config": {
     "title": "Config Editor",
@@ -170,6 +174,8 @@
     "conflictBody": "This file was modified by another program while you were editing.\nSaving now would overwrite those changes, so:",
     "lockedTitle": "File is in use",
     "lockedBody": "Another program has this file open (Notepad, VSCode, antivirus...).\nClose it and press Retry, or choose Force write to overwrite it.",
+    "readonlyTitle": "File is read-only",
+    "readonlyBody": "The file has the read-only attribute, so it cannot be written.\nRight-click the file → Properties → clear \"Read-only\" and retry.",
     "reloadFromDisk": "Reload from disk (discard mine)",
     "overwriteDisk": "Overwrite disk",
     "retry": "Retry",

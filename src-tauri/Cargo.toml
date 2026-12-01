@@ -25,7 +25,3 @@ objc2-foundation = "0.3"
 [features]
 default = []
 custom-protocol = ["tauri/custom-protocol"]
-
-# Automatically enable custom-protocol in release builds
-[profile.release]
-inherits = "release"

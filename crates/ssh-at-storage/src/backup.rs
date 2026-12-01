@@ -121,7 +121,9 @@ fn count_records(kind: BackupKind, content: &str) -> i32 {
         .filter(|line| {
             let trimmed = line.trim();
             match kind {
-                BackupKind::Config => trimmed.starts_with("Host "),
+                BackupKind::Config => {
+                    trimmed.starts_with("Host ") || trimmed.starts_with("Host\t")
+                }
                 BackupKind::KnownHosts => !trimmed.is_empty() && !trimmed.starts_with('#'),
             }
         })
@@ -138,8 +140,18 @@ fn create_backup_with_home(
     content: &str,
     home: Option<&Path>,
 ) -> Result<BackupInfo> {
+    create_backup_impl(kind, content, home, false)
+}
+
+/// `force = true` 时忽略「自动备份」开关，用于恢复前必须留下的安全副本。
+fn create_backup_impl(
+    kind: BackupKind,
+    content: &str,
+    home: Option<&Path>,
+    force: bool,
+) -> Result<BackupInfo> {
     let settings = load_settings(home);
-    if !settings.auto_backup {
+    if !force && !settings.auto_backup {
         return Ok(BackupInfo {
             id: 0,
             timestamp: String::new(),
@@ -161,7 +173,14 @@ fn create_backup_with_home(
     fs::write(&path, content)?;
 
     let info = BackupInfo {
-        id: chrono::Local::now().timestamp_millis(),
+        // 与 list_with_home 口径一致：id 统一取文件实际 mtime，
+        // 避免创建时与列表时用两套时间源导致 id 对不上。
+        id: fs::metadata(&path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or_else(|| chrono::Local::now().timestamp_millis()),
         timestamp,
         file_path: path.to_string_lossy().to_string(),
         config_hash: hash_of(content),
@@ -252,7 +271,8 @@ pub fn restore_backup_sync(id: i64) -> Result<BackupInfo> {
     let target = kind.target_path(None);
 
     if let Ok(current) = fs::read_to_string(&target) {
-        create_backup_with_home(kind, &current, None)
+        // 恢复前必须留下安全副本：即使关闭了自动备份也要强制备份
+        create_backup_impl(kind, &current, None, true)
             .map_err(|e| anyhow::anyhow!("恢复前备份当前文件失败，已取消恢复：{e}"))?;
     }
 
@@ -273,7 +293,7 @@ pub fn delete_backup_sync(id: i64) -> Result<()> {
 }
 
 fn cleanup_with_home(limit: usize, home: Option<&Path>, only: Option<BackupKind>) -> Result<()> {
-    let limit = limit.max(1);
+    let limit = limit.clamp(1, 100);
     let backups = list_with_home(home, only)?;
     for backup in backups.iter().skip(limit) {
         let _ = fs::remove_file(&backup.file_path);

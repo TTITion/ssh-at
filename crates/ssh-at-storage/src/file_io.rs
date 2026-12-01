@@ -173,7 +173,9 @@ pub fn write_text(
     }
 
     let temp = temp_sibling(path);
-    if let Err(e) = fs::write(&temp, content) {
+    // 先完整写入并 fsync 再 rename：rename 只保证目录项原子切换，
+    // 不保证数据已落盘，掉电/崩溃后可能得到空文件。
+    if let Err(e) = write_and_sync(&temp, content) {
         let _ = fs::remove_file(&temp);
         return Err(classify(&e, path));
     }
@@ -197,6 +199,13 @@ pub fn write_text(
         &last.unwrap_or_else(|| std::io::Error::other("rename failed")),
         path,
     ))
+}
+
+/// 写入并强制刷盘，确保 rename 前数据已真正落到磁盘。
+fn write_and_sync(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(content.as_bytes())?;
+    file.sync_all()
 }
 
 fn write_in_place(path: &Path, content: &str) -> FileResult<()> {

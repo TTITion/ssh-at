@@ -334,6 +334,8 @@ fn parse_entries(content: &str) -> ParseResult {
             // |1|salt|hash 是不可逆的哈希主机名，只能计数
             if pattern.starts_with("|1|") || pattern.starts_with("|2|") {
                 hashed_count += 1;
+                // 哈希行本身是合法记录，不能让它落进 invalid_count
+                line_has_valid = true;
                 continue;
             }
 

@@ -106,10 +106,19 @@ pub async fn generate_ssh_key(
     if !creds_dir.exists() {
         std::fs::create_dir_all(&creds_dir)
             .map_err(|e| format!("Failed to create directory {}: {}", creds_dir.display(), e))?;
+        // 私钥目录按 ~/.ssh 惯例收紧到 0700（仅 Unix 生效）
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&creds_dir, std::fs::Permissions::from_mode(0o700));
+        }
     }
 
     // Build full path
     let path = creds_dir.join(&name);
+    if path.exists() {
+        return Err(format!("密钥文件已存在：{}，请换一个名称", name));
+    }
     let path_str = path.to_str().ok_or("Invalid path")?;
 
     eprintln!("[COMMAND]   full path: {}", path_str);
@@ -144,12 +153,8 @@ pub async fn delete_ssh_key(path: String) -> Result<(), String> {
         None
     };
 
-    // Delete private key
-    std::fs::remove_file(&private_key_path)
-        .map_err(|e| format!("Failed to delete private key {}: {}", path, e))?;
-    eprintln!("[COMMAND]   Deleted private key: {}", private_key_path.display());
-
-    // Delete public key if exists
+    // 先删公钥再删私钥：若公钥删除失败就中止，私钥仍在，
+    // 不会留下「私钥已删、公钥残留」的孤儿 .pub。
     if let Some(public_key_path) = validated_public_key_path {
         std::fs::remove_file(&public_key_path)
             .map_err(|e| format!("Failed to delete public key {}: {}", public_key_path.display(), e))?;
@@ -157,6 +162,10 @@ pub async fn delete_ssh_key(path: String) -> Result<(), String> {
     } else {
         eprintln!("[COMMAND]   Public key not found (skipped)");
     }
+
+    std::fs::remove_file(&private_key_path)
+        .map_err(|e| format!("Failed to delete private key {}: {}", path, e))?;
+    eprintln!("[COMMAND]   Deleted private key: {}", private_key_path.display());
 
     eprintln!("[COMMAND] delete_ssh_key succeeded");
     Ok(())
@@ -166,6 +175,9 @@ pub async fn delete_ssh_key(path: String) -> Result<(), String> {
 pub async fn read_public_key(private_key_path: String) -> Result<String, String> {
     let private_key = validate_key_path(&private_key_path)?;
     let public_key_path = public_key_path_for(&private_key);
+    if !public_key_path.is_file() {
+        return Err(format!("公钥文件不存在：{}", public_key_path.display()));
+    }
     let validated = validate_key_path(&public_key_path.to_string_lossy())?;
 
     std::fs::read_to_string(&validated)

@@ -39,6 +39,8 @@ function GenerateKeyDialog({ open, onClose, onGenerate }: GenerateKeyDialogProps
       // Parent component will close dialog via onClose in mutation's onSuccess
     } catch (error) {
       console.error('Failed to generate key:', error)
+    } finally {
+      // 无论成功失败都复位，避免成功一次后按钮永久停留在「生成中」
       setLoading(false)
     }
   }
@@ -67,7 +69,6 @@ function GenerateKeyDialog({ open, onClose, onGenerate }: GenerateKeyDialogProps
               <MenuItem value="Ed25519">{t('generateKeyDialog.keyTypeEd25519')}</MenuItem>
               <MenuItem value="RSA">{t('generateKeyDialog.keyTypeRSA')}</MenuItem>
               <MenuItem value="ECDSA">{t('generateKeyDialog.keyTypeECDSA')}</MenuItem>
-              <MenuItem value="DSA">{t('generateKeyDialog.keyTypeDSA')}</MenuItem>
             </Select>
             <FormHelperText>
               {t('generateKeyDialog.keyTypeHelper')}
