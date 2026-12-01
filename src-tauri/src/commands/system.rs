@@ -444,30 +444,52 @@ fn insert_ssh_at_profile(text: &str, default: &TerminalProfile) -> Option<String
     let list_at = if bytes.get(start) == Some(&b'[') {
         start
     } else if bytes.get(start) == Some(&b'{') {
+        // profiles 是对象：在**顶层**找 "list"。必须跟踪嵌套深度，
+        // 否则 "defaults": { ... } 的结束 `}` 会被误当成 profiles 结束。
         let mut j = start + 1;
         let mut found = None;
+        let mut depth = 0usize;
         while j < bytes.len() {
             j = skip_json_noise(bytes, j);
-            if j >= bytes.len() || bytes[j] == b'}' {
+            if j >= bytes.len() {
                 break;
             }
-            if bytes[j] == b'"' {
-                let end = skip_json_string(bytes, j)?;
-                if &text[j + 1..end - 1] == "list" {
-                    let mut k = skip_json_noise(bytes, end);
-                    if bytes.get(k) != Some(&b':') {
-                        return None;
+            match bytes[j] {
+                b'}' => {
+                    if depth == 0 {
+                        break;
                     }
-                    k = skip_json_noise(bytes, k + 1);
-                    if bytes.get(k) != Some(&b'[') {
-                        return None;
-                    }
-                    found = Some(k);
-                    break;
+                    depth -= 1;
+                    j += 1;
                 }
-                j = end;
-            } else {
-                j += 1;
+                b'{' | b'[' => {
+                    depth += 1;
+                    j += 1;
+                }
+                b']' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    j += 1;
+                }
+                b'"' => {
+                    let end = skip_json_string(bytes, j)?;
+                    if depth == 0 && &text[j + 1..end - 1] == "list" {
+                        let mut k = skip_json_noise(bytes, end);
+                        if bytes.get(k) != Some(&b':') {
+                            return None;
+                        }
+                        k = skip_json_noise(bytes, k + 1);
+                        if bytes.get(k) != Some(&b'[') {
+                            return None;
+                        }
+                        found = Some(k);
+                        break;
+                    }
+                    j = end;
+                }
+                _ => j += 1,
             }
         }
         found?
@@ -502,12 +524,13 @@ fn insert_ssh_at_profile(text: &str, default: &TerminalProfile) -> Option<String
 }
 
 /// 确保隐藏 profile 存在。首次修改前留一份备份，避免误伤用户配置。
+/// 返回 true 表示本次真的写入了 profile（调用方需等 WT 重载配置）。
 #[cfg(target_os = "windows")]
-fn ensure_ssh_at_profile(settings_path: &Path, default: &TerminalProfile) -> Result<(), String> {
+fn ensure_ssh_at_profile(settings_path: &Path, default: &TerminalProfile) -> Result<bool, String> {
     let text = std::fs::read_to_string(settings_path)
         .map_err(|e| format!("读取 Windows Terminal 设置失败: {e}"))?;
     if text.contains(SSH_AT_PROFILE_GUID) {
-        return Ok(());
+        return Ok(false);
     }
 
     let updated = insert_ssh_at_profile(&text, default)
@@ -523,7 +546,7 @@ fn ensure_ssh_at_profile(settings_path: &Path, default: &TerminalProfile) -> Res
         .map_err(|e| format!("写入 Windows Terminal 临时设置失败: {e}"))?;
     std::fs::rename(&tmp, settings_path)
         .map_err(|e| format!("替换 Windows Terminal 设置失败: {e}"))?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(target_os = "windows")]
@@ -774,8 +797,16 @@ fn try_windows_terminal(alias: &str) -> Result<Option<SessionLaunch>, String> {
     // 复用原 shell 配置，既能执行 ssh 又保留 oh-my-posh。
     if let Some((item, settings_path)) = &resolved {
         if item.elevate {
-            if let Err(error) = ensure_ssh_at_profile(settings_path, item) {
-                return Err(format!("Windows Terminal 的 elevate 限制无法绕过：{error}"));
+            match ensure_ssh_at_profile(settings_path, item) {
+                Ok(injected) => {
+                    if injected {
+                        // WT 会监视 settings.json 并热重载；刚写入时 -p 还找不到新 profile。
+                        std::thread::sleep(Duration::from_millis(2000));
+                    }
+                }
+                Err(error) => {
+                    return Err(format!("Windows Terminal 的 elevate 限制无法绕过：{error}"));
+                }
             }
             if let Some(active) = profile.as_mut() {
                 active.name = SSH_AT_PROFILE_NAME.to_string();
@@ -969,6 +1000,33 @@ mod tests {
 
         let twice = insert_ssh_at_profile(&once, &profile).unwrap();
         assert_eq!(twice, once, "重复调用不应写入两份 profile");
+    }
+
+    #[test]
+    fn insert_managed_profile_skips_nested_defaults() {
+        // 真实 WT 配置：profiles 下先有 defaults 对象，再有 list。
+        // 扫描器不能把 defaults 的结束 `}` 误当成 profiles 的结束。
+        let text = r#"{
+            "profiles": {
+                "defaults": { "font": { "face": "Hack", "size": 13 }, "opacity": 66 },
+                "list": [ { "name": "Oh My Posh", "elevate": true } ]
+            }
+        }"#;
+        let profile = TerminalProfile {
+            name: "Oh My Posh".to_string(),
+            commandline: r"C:\Program Files\PowerShell\7\pwsh.exe".to_string(),
+            shell: Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
+            kind: ShellKind::PowerShell,
+            elevate: true,
+        };
+
+        let out = insert_ssh_at_profile(text, &profile).unwrap();
+        assert!(out.contains(SSH_AT_PROFILE_GUID));
+        let guid_at = out.find(SSH_AT_PROFILE_GUID).unwrap();
+        let list_at = out.find("\"list\"").unwrap();
+        assert!(guid_at > list_at, "profile 必须插入 list 内");
+        let twice = insert_ssh_at_profile(&out, &profile).unwrap();
+        assert_eq!(twice, out);
     }
 
     #[test]
