@@ -34,35 +34,77 @@ fn close_to_tray_enabled() -> bool {
         .unwrap_or(true)
 }
 
-/// 窗口 inner size 的轻量持久化。不用新插件，也不改 Cargo.lock。
+/// 窗口位置 + 尺寸的轻量持久化。不用新插件，也不改 Cargo.lock。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct WindowSize {
+struct WindowState {
     width: u32,
     height: u32,
+    /// 窗口左上角坐标；旧版本文件没有这两个字段，缺省为 None。
+    #[serde(default)]
+    x: Option<i32>,
+    #[serde(default)]
+    y: Option<i32>,
 }
 
 fn window_state_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".ssh-at").join("window-state.json"))
 }
 
-/// 读取上次保存的窗口尺寸；明显非法的值直接忽略，回落到 tauri.conf.json。
-fn load_window_size() -> Option<WindowSize> {
+/// 读取上次保存的窗口状态；尺寸明显非法时直接忽略，回落到 tauri.conf.json。
+fn load_window_state() -> Option<WindowState> {
     let path = window_state_path()?;
     let text = std::fs::read_to_string(path).ok()?;
-    let size: WindowSize = serde_json::from_str(&text).ok()?;
-    let valid = (800..=8192).contains(&size.width) && (560..=8192).contains(&size.height);
-    valid.then_some(size)
+    let state: WindowState = serde_json::from_str(&text).ok()?;
+    let valid = (800..=8192).contains(&state.width) && (560..=8192).contains(&state.height);
+    valid.then_some(state)
 }
 
-fn save_window_size(width: u32, height: u32) {
+fn save_window_state(state: WindowState) {
     let Some(path) = window_state_path() else {
         return;
     };
-    let Ok(content) = serde_json::to_string_pretty(&WindowSize { width, height }) else {
+    let Ok(content) = serde_json::to_string_pretty(&state) else {
         return;
     };
     if let Err(error) = ssh_at_storage::file_io::write_text(&path, &content, None, false) {
-        eprintln!("[WINDOW] save window size failed: {error}");
+        eprintln!("[WINDOW] save window state failed: {error}");
+    }
+}
+
+/// 窗口左上角是否落在某个显示器范围内。
+/// 拔掉外接屏后旧坐标可能落在屏幕外，这时不恢复位置，交给系统默认摆放。
+fn position_visible(window: &tauri::WebviewWindow, x: i32, y: i32) -> bool {
+    let Ok(monitors) = window.available_monitors() else {
+        return false;
+    };
+    monitors.iter().any(|monitor| {
+        let origin = monitor.position();
+        let size = monitor.size();
+        let right = origin.x + size.width as i32;
+        let bottom = origin.y + size.height as i32;
+        x >= origin.x - 40 && x < right && y >= origin.y - 40 && y < bottom
+    })
+}
+
+/// 状态有变化才落盘，避免拖动窗口时每移动一像素就写一次文件。
+fn update_window_state(
+    last: &Arc<Mutex<Option<WindowState>>>,
+    width: u32,
+    height: u32,
+    x: Option<i32>,
+    y: Option<i32>,
+) {
+    let mut guard = last.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = match guard.as_ref() {
+        Some(prev) => {
+            prev.width != width || prev.height != height || prev.x != x || prev.y != y
+        }
+        None => true,
+    };
+    if changed {
+        let state = WindowState { width, height, x, y };
+        save_window_state(state);
+        *guard = Some(state);
     }
 }
 
@@ -89,17 +131,27 @@ fn main() {
             eprintln!("[SETUP] System tray initialized");
 
             if let Some(window) = app.get_webview_window("main") {
-                // 恢复上次尺寸；读不到/非法时用 tauri.conf.json 的默认值。
-                let restored = load_window_size();
-                if let Some(size) = restored.as_ref() {
+                // 恢复上次位置与尺寸；读不到/非法时用 tauri.conf.json 的默认值。
+                let restored = load_window_state();
+                if let Some(state) = restored.as_ref() {
                     if let Err(error) = window.set_size(Size::Physical(PhysicalSize {
-                        width: size.width,
-                        height: size.height,
+                        width: state.width,
+                        height: state.height,
                     })) {
                         eprintln!("[WINDOW] restore window size failed: {error}");
                     }
+                    // 位置只在仍处于某个显示器可见范围时才恢复
+                    if let (Some(x), Some(y)) = (state.x, state.y) {
+                        if position_visible(&window, x, y) {
+                            if let Err(error) = window.set_position(tauri::Position::Physical(
+                                tauri::PhysicalPosition::new(x, y),
+                            )) {
+                                eprintln!("[WINDOW] restore window position failed: {error}");
+                            }
+                        }
+                    }
                 }
-                let last_size = Arc::new(Mutex::new(restored.map(|s| (s.width, s.height)).unwrap_or((0, 0))));
+                let last_state = Arc::new(Mutex::new(restored));
 
                 let window_clone = window.clone();
                 window.on_window_event(move |event| match event {
@@ -127,12 +179,31 @@ fn main() {
                         if size.width == 0 || size.height == 0 {
                             return;
                         }
-                        let current = (size.width, size.height);
-                        let mut last = last_size.lock().unwrap_or_else(|e| e.into_inner());
-                        if *last != current {
-                            save_window_size(current.0, current.1);
-                            *last = current;
+                        // 尺寸变化时把当前位置一起保存
+                        let position = window_clone.outer_position().ok();
+                        update_window_state(
+                            &last_state,
+                            size.width,
+                            size.height,
+                            position.map(|p| p.x),
+                            position.map(|p| p.y),
+                        );
+                    }
+                    WindowEvent::Moved(position) => {
+                        // 位置变化时把当前尺寸一起保存
+                        let Ok(size) = window_clone.inner_size() else {
+                            return;
+                        };
+                        if size.width == 0 || size.height == 0 {
+                            return;
                         }
+                        update_window_state(
+                            &last_state,
+                            size.width,
+                            size.height,
+                            Some(position.x),
+                            Some(position.y),
+                        );
                     }
                     _ => {}
                 });
