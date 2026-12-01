@@ -93,10 +93,11 @@ jobs:
 
             **修复**
 
-            - **连接主机报 0x80070002**：Windows Terminal 会把 commandline 里带空格的参数再包一层引号，
-              无论 `-Command "ssh alias"` 还是分离参数，最终都会被 PowerShell 当成一个带引号的命令名。
-              现在改用 PowerShell 官方的 `-EncodedCommand`：把 `& '<ssh.exe>' '<alias>'` 编码为单个
-              无空格 token，彻底绕开引号问题；profile 仍会加载，oh-my-posh 等 prompt 配置照常生效。
+            - **连接主机报 0x80070002**：根因是 Windows Terminal 1.x 的已知 bug（microsoft/terminal#12597）：
+              默认 profile 设了 `elevate:true` 时，传给它的 commandline 会被整段加引号后交给 CreateProcess，
+              于是 `ssh.exe tt` 被当成一个可执行文件名。现在会复用默认 profile 的 shell 配置，
+              在 WT 设置里注入一个 `elevate:false` 的隐藏 `SSH-AT` profile（首次写入前自动备份设置文件），
+              并用 PowerShell `-EncodedCommand` 传单个无空格 token；oh-my-posh 等 prompt 配置照常生效。
 
             ### 隐私说明
             应用不包含遥测、崩溃上报、更新检查或任何上传行为；运行期不发起外部网络请求。
