@@ -1345,7 +1345,7 @@ sk-ssh-ed25519@openssh.com DDDD
         let path = dir.path().join("known_hosts");
         std::fs::write(&path, "10.0.0.1 ssh-ed25519 AAAA\r\n").unwrap();
 
-        let outcome = write_raw_at(&path, "10.0.0.2 ssh-ed25519 BBBB\n", false).unwrap();
+        let outcome = write_raw_at(&path, "10.0.0.2 ssh-ed25519 BBBB\n", false, None, false).unwrap();
 
         assert!(outcome.backup_path.is_some());
         assert_eq!(outcome.key_count, 1);
@@ -1360,11 +1360,11 @@ sk-ssh-ed25519@openssh.com DDDD
         let path = dir.path().join("known_hosts");
         std::fs::write(&path, "10.0.0.1 ssh-ed25519 AAAA\n").unwrap();
 
-        let err = write_raw_at(&path, "# only a comment\n", false).unwrap_err();
+        let err = write_raw_at(&path, "# only a comment\n", false, None, false).unwrap_err();
         assert!(err.contains("清空"), "错误信息应说明会清空: {err}");
 
         // 显式允许后才写得进去
-        let outcome = write_raw_at(&path, "# only a comment\n", true).unwrap();
+        let outcome = write_raw_at(&path, "# only a comment\n", true, None, false).unwrap();
         assert_eq!(outcome.key_count, 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# only a comment\n");
     }
@@ -1375,7 +1375,7 @@ sk-ssh-ed25519@openssh.com DDDD
         let path = dir.path().join("known_hosts");
         std::fs::write(&path, "10.0.0.1 ssh-ed25519 AAAA\n").unwrap();
 
-        let err = write_raw_at(&path, "10.0.0.2 ssh-ed25519\n", false).unwrap_err();
+        let err = write_raw_at(&path, "10.0.0.2 ssh-ed25519\n", false, None, false).unwrap_err();
         assert!(err.contains("第 1 行"), "应指出行号: {err}");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
