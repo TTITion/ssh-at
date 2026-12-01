@@ -214,12 +214,29 @@ enum ShellKind {
     Unknown,
 }
 
+/// SSH-AT 自己维护的隐藏 profile。
+///
+/// 为什么需要它：Windows Terminal 1.x 有个未修复的 bug（microsoft/terminal#12597）——
+/// 向 `elevate: true` 的 profile 传 commandline 时，WT 会把整段命令行当成一个可执行
+/// 文件名去启动，报 `0x80070002（系统找不到指定的文件）`。本机实测：三个 profile 全都
+/// 设了 `elevate: true`，于是 `new-tab -p <默认 profile> <任何命令行>` 100% 失败，
+/// 只有「不带命令行的标签」能开。而 `elevate: false` 的 profile 传命令行完全正常。
+///
+/// 所以注入一个 `elevate: false` + `hidden: true` 的 profile，commandline 抄默认 profile
+/// 的 shell（保留 oh-my-posh），再用 `-p SSH-AT` 定位它。
+#[cfg(target_os = "windows")]
+const SSH_AT_PROFILE_GUID: &str = "{b8d1f5e0-7c2a-4f6b-9a3d-2e8f1c4a6b90}";
+#[cfg(target_os = "windows")]
+const SSH_AT_PROFILE_NAME: &str = "SSH-AT";
+
 /// Windows Terminal 的默认 profile：名字用于 `-p`，shell 用于还原该 profile 的终端。
 #[cfg(target_os = "windows")]
 #[derive(Debug, Clone)]
 struct TerminalProfile {
     name: String,
-    /// profile commandline 里的第一个可执行文件（保留 oh-my-posh 等 prompt 配置）
+    /// profile 的原始 commandline（注入 SSH-AT profile 时照抄，保留 oh-my-posh 等配置）
+    commandline: String,
+    /// commandline 里的第一个可执行文件
     shell: Option<String>,
     kind: ShellKind,
 }
@@ -387,16 +404,22 @@ fn parse_terminal_profile(text: &str) -> Option<TerminalProfile> {
     let commandline = chosen
         .get("commandline")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let shell = first_token(commandline);
+        .unwrap_or("")
+        .to_string();
+    let shell = first_token(&commandline);
     let kind = shell.as_deref().map(classify_shell).unwrap_or(ShellKind::Unknown);
 
-    Some(TerminalProfile { name, shell, kind })
+    Some(TerminalProfile {
+        name,
+        commandline,
+        shell,
+        kind,
+    })
 }
 
-/// 找到当前默认 profile（优先 stable，其次 preview）。
+/// 找到当前默认 profile 及其 settings.json（优先 stable，其次 preview）。
 #[cfg(target_os = "windows")]
-fn resolve_terminal_profile() -> Option<TerminalProfile> {
+fn resolve_terminal_profile() -> Option<(TerminalProfile, PathBuf)> {
     let local = dirs::data_local_dir()?;
 
     for pkg in [
@@ -410,12 +433,195 @@ fn resolve_terminal_profile() -> Option<TerminalProfile> {
             .join("settings.json");
         if let Ok(text) = std::fs::read_to_string(&settings) {
             if let Some(profile) = parse_terminal_profile(&text) {
-                return Some(profile);
+                return Some((profile, settings));
             }
         }
     }
 
     None
+}
+
+/// 跳过 JSONC 的空白与 `//`、`/* */` 注释，返回下一个有效字符的下标。
+#[cfg(target_os = "windows")]
+fn skip_json_noise(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        return i;
+    }
+}
+
+/// 跳过一个 JSON 字符串（含转义），返回结束引号之后的下标。
+#[cfg(target_os = "windows")]
+fn skip_json_string(bytes: &[u8], mut i: usize) -> Option<usize> {
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 在 `profiles.list` 开头插入 SSH-AT 隐藏 profile。
+///
+/// 纯字符串插入，不做整体反序列化再序列化，用户配置里的注释、键顺序、缩进全部原样保留。
+#[cfg(target_os = "windows")]
+fn insert_ssh_at_profile(text: &str, default: &TerminalProfile) -> Option<String> {
+    if text.contains(SSH_AT_PROFILE_GUID) {
+        return Some(text.to_string());
+    }
+
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut profiles_at = None;
+    while i < bytes.len() {
+        i = skip_json_noise(bytes, i);
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'"' {
+            let end = skip_json_string(bytes, i)?;
+            if &text[i + 1..end - 1] == "profiles" {
+                let mut j = skip_json_noise(bytes, end);
+                if bytes.get(j) != Some(&b':') {
+                    return None;
+                }
+                profiles_at = Some(skip_json_noise(bytes, j + 1));
+                break;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+
+    let start = profiles_at?;
+    let list_at = if bytes.get(start) == Some(&b'[') {
+        // 旧格式：profiles 直接是数组
+        start
+    } else if bytes.get(start) == Some(&b'{') {
+        // 新格式：在 profiles 的**顶层**找 "list"。必须跟踪嵌套深度，
+        // 否则 "defaults": { ... } 的结束 `}` 会被误当成 profiles 结束。
+        let mut j = start + 1;
+        let mut found = None;
+        let mut depth = 0usize;
+        while j < bytes.len() {
+            j = skip_json_noise(bytes, j);
+            if j >= bytes.len() {
+                break;
+            }
+            match bytes[j] {
+                b'}' | b']' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    j += 1;
+                }
+                b'{' | b'[' => {
+                    depth += 1;
+                    j += 1;
+                }
+                b'"' => {
+                    let end = skip_json_string(bytes, j)?;
+                    if depth == 0 && &text[j + 1..end - 1] == "list" {
+                        let mut k = skip_json_noise(bytes, end);
+                        if bytes.get(k) != Some(&b':') {
+                            return None;
+                        }
+                        k = skip_json_noise(bytes, k + 1);
+                        if bytes.get(k) != Some(&b'[') {
+                            return None;
+                        }
+                        found = Some(k);
+                        break;
+                    }
+                    j = end;
+                }
+                _ => j += 1,
+            }
+        }
+        found?
+    } else {
+        return None;
+    };
+
+    let insert_at = list_at + 1;
+    let empty = bytes.get(skip_json_noise(bytes, insert_at)) == Some(&b']');
+    let commandline = if default.commandline.trim().is_empty() {
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
+    } else {
+        default.commandline.clone()
+    };
+    let entry = serde_json::json!({
+        "guid": SSH_AT_PROFILE_GUID,
+        "name": SSH_AT_PROFILE_NAME,
+        "commandline": commandline,
+        "elevate": false,
+        "hidden": true,
+    });
+    let entry_text = serde_json::to_string(&entry).ok()?;
+
+    let mut out = String::with_capacity(text.len() + entry_text.len() + 2);
+    out.push_str(&text[..insert_at]);
+    out.push_str(&entry_text);
+    if !empty {
+        out.push(',');
+    }
+    out.push_str(&text[insert_at..]);
+    Some(out)
+}
+
+/// 确保 SSH-AT 隐藏 profile 存在。返回 true 表示本次真的写入了（调用方需等 WT 热重载）。
+///
+/// 写入前先用和解析同一个清洗流程验证一遍，避免把用户的配置文件写坏。
+#[cfg(target_os = "windows")]
+fn ensure_ssh_at_profile(
+    settings_path: &std::path::Path,
+    default: &TerminalProfile,
+) -> Result<bool, String> {
+    let text = std::fs::read_to_string(settings_path)
+        .map_err(|e| format!("读取 Windows Terminal 设置失败: {e}"))?;
+    if text.contains(SSH_AT_PROFILE_GUID) {
+        return Ok(false);
+    }
+
+    let updated = insert_ssh_at_profile(&text, default)
+        .ok_or_else(|| "无法定位 Windows Terminal 的 profiles.list".to_string())?;
+    let cleaned = strip_trailing_commas(&strip_json_comments(&updated));
+    if serde_json::from_str::<serde_json::Value>(&cleaned).is_err() {
+        return Err("生成的终端设置不是合法 JSON，已放弃写入".to_string());
+    }
+
+    // 先写临时文件再原子替换：避免中途失败留下半个配置。
+    let tmp = settings_path.with_file_name("settings.json.ssh-at-tmp");
+    std::fs::write(&tmp, updated.as_bytes())
+        .map_err(|e| format!("写入终端设置临时文件失败: {e}"))?;
+    std::fs::rename(&tmp, settings_path)
+        .map_err(|e| format!("替换终端设置失败: {e}"))?;
+    Ok(true)
 }
 
 #[cfg(target_os = "windows")]
@@ -513,20 +719,20 @@ fn powershell_ssh_script(ssh: &PathBuf, alias: &str) -> String {
 
 /// 构造 `wt.exe` 的参数。
 ///
-/// 下面两个参数都是在本机逐条实测出来的，别随手改：
+/// 这几条都是在本机逐条实测出来的，别随手改（见 docs/terminal-launch-notes.md）：
 ///
 /// 1. `-w last`（等价于 `-w 0`）：把 `new-tab` 交给自己已有的窗口。
-///    注意 `-w new` / `-w -1` 才是「总是新开窗口」，别写反。
-/// 2. **必须显式给 `-p <默认 profile 名>`**。不给 `-p` 时，Windows Terminal 会用
-///    commandline 去匹配 profile；本机的 pwsh 会被匹配到 `elevate: true` 的
-///    「Oh My Posh」profile，于是走提权启动路径，失败后**回退成新建窗口**——
-///    表现就是「点了连接，结果蹦出一个新终端，还是别的配色」。
-///    显式给 `-p` 就跳过命令行匹配，稳定在已有窗口里开标签。
+///    `-w new` / `-w -1` 才是「总是新开窗口」，别写反。
+/// 2. **必须显式给 `-p`**。不给 `-p` 时 WT 会用 commandline 去反查 profile，
+///    匹配到 `elevate: true` 的默认 profile 后改走提权启动，失败即回退成新建窗口。
+/// 3. **`-p` 指向的那个 profile 必须是 `elevate: false`**。提权 profile 带 commandline
+///    会被 WT 整段当成可执行文件名（microsoft/terminal#12597），必报 `0x80070002`。
+///    所以 `-p` 用的是 SSH-AT 自建的隐藏 profile，而不是用户的默认 profile。
 ///
-/// PowerShell 分支用 `-EncodedCommand`：WT 会把 commandline 里带空格的参数再包一层
-/// 引号，`-Command "ssh alias"` 会被拼成一个带引号的命令名，报
-/// `0x80070002（启动 ""ssh alias"" 时）`。Base64 是单个无空格 token，不会被破坏；
-/// 同时 PowerShell 仍会加载 profile，oh-my-posh 等 prompt 配置照常生效。
+/// PowerShell 分支用 `-EncodedCommand`：WT 会把带空格的参数再包一层引号，
+/// `-Command "ssh alias"` 会被拼成一个带引号的命令名，同样报 `0x80070002`。
+/// Base64 是单个无空格 token，不会被破坏；PowerShell 仍会加载 profile，
+/// oh-my-posh 等 prompt 配置照常生效。
 #[cfg(target_os = "windows")]
 fn terminal_command_args(
     profile: Option<&TerminalProfile>,
@@ -544,8 +750,7 @@ fn terminal_command_args(
     if let Some(profile) = profile {
         args.push("-p".to_string());
         args.push(profile.name.clone());
-    }
-    args.push("--title".to_string());
+    }    args.push("--title".to_string());
     args.push(format!("ssh {alias}"));
 
     let ssh_path = ssh.to_string_lossy().into_owned();
@@ -593,13 +798,33 @@ fn try_windows_terminal(alias: &str) -> Result<Option<SessionLaunch>, String> {
         return Ok(None);
     };
 
-    let profile = resolve_terminal_profile();
+    let Some((default_profile, settings)) = resolve_terminal_profile() else {
+        return Ok(None);
+    };
+
+    // 用户的默认 profile 通常是 elevate:true，直接传命令行必崩（#12597）。
+    // 换成 SSH-AT 自建的 elevate:false 隐藏 profile。
+    let mut target = default_profile.clone();
+    let mut warning = None;
+    match ensure_ssh_at_profile(&settings, &default_profile) {
+        Ok(injected) => {
+            target.name = SSH_AT_PROFILE_NAME.to_string();
+            if injected {
+                // WT 会热重载 settings.json，但刚写完时 `-p SSH-AT` 还解析不到；
+                // 这时启动会回退到默认（提权）profile 并新开窗口，正好是要避免的表现。
+                std::thread::sleep(Duration::from_millis(2000));
+            }
+        }
+        Err(error) => {
+            // 写不进用户配置就退回默认 profile：没设 elevate 的用户依然能正常用。
+            warning = Some(format!("未能创建 SSH-AT 终端配置（{error}）"));
+        }
+    }
 
     let ssh = ssh_path().unwrap_or_else(|| PathBuf::from("ssh"));
 
     let mut cmd = Command::new(wt);
-    // -w last：已有窗口就在其中新开标签页，没有窗口则新建
-    cmd.args(terminal_command_args(profile.as_ref(), alias, &ssh));
+    cmd.args(terminal_command_args(Some(&target), alias, &ssh));
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     let mut child = match cmd.spawn() {
@@ -614,11 +839,12 @@ fn try_windows_terminal(alias: &str) -> Result<Option<SessionLaunch>, String> {
     let launched = SessionLaunch {
         terminal: "windows-terminal".to_string(),
         fell_back: false,
-        message: profile.as_ref().map(|p| {
-            format!(
+        message: Some(match warning {
+            Some(text) => format!("{text}，已改用默认 profile"),
+            None => format!(
                 "已在 Windows Terminal 的「{}」配置中新开标签页",
-                p.name
-            )
+                default_profile.name
+            ),
         }),
     };
 
@@ -709,6 +935,7 @@ mod tests {
     fn wt_args_use_encoded_command_for_powershell() {
         let profile = TerminalProfile {
             name: "Oh My Posh".to_string(),
+            commandline: r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo"#.to_string(),
             shell: Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
             kind: ShellKind::PowerShell,
         };
@@ -744,6 +971,7 @@ mod tests {
         // 匹配到 elevate:true 的默认 profile 后改走提权路径，最终新开一个窗口。
         let profile = TerminalProfile {
             name: "CMD".to_string(),
+            commandline: r"C:\Windows\System32\cmd.exe".to_string(),
             shell: Some(r"C:\Windows\System32\cmd.exe".to_string()),
             kind: ShellKind::Cmd,
         };
@@ -810,21 +1038,71 @@ mod tests {
     }
 
     #[test]
-    fn wt_args_without_profile_use_ssh_directly() {
-        let ssh = PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe");
-        let args = terminal_command_args(None, "openwrt", &ssh);
+    fn insert_profile_keeps_comments_and_is_idempotent() {
+        let text = r#"{
+            // 用户自己的注释要留着
+            "profiles": {
+                "list": [
+                    { "guid": "a", "name": "Oh My Posh", "commandline": "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo" }
+                ]
+            }
+        }"#;
+        let profile = parse_terminal_profile(text).unwrap();
 
-        assert_eq!(
-            args,
-            vec![
-                "-w",
-                "last",
-                "new-tab",
-                "--title",
-                "ssh openwrt",
-                r"C:\Windows\System32\OpenSSH\ssh.exe",
-                "openwrt",
-            ]
-        );
+        let once = insert_ssh_at_profile(text, &profile).unwrap();
+        assert!(once.contains("// 用户自己的注释要留着"));
+        assert!(once.contains(SSH_AT_PROFILE_GUID));
+        assert!(once.contains(r#""name":"SSH-AT""#));
+        // 关键两条：必须非提权（否则 #12597 必崩），必须隐藏（不污染用户菜单）
+        assert!(once.contains(r#""elevate":false"#));
+        assert!(once.contains(r#""hidden":true"#));
+        // commandline 抄默认 profile，保留带空格的路径与引号（JSON 里是转义后的形态）
+        assert!(once.contains(r#"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo"#));
+
+        let twice = insert_ssh_at_profile(&once, &profile).unwrap();
+        assert_eq!(twice, once, "重复调用不应写入第二份 profile");
+    }
+
+    #[test]
+    fn insert_profile_lands_inside_profiles_list() {
+        // 真实 WT 配置：profiles 下先有 defaults 对象，再有 list。
+        // 扫描器不能把 defaults 的结束 `}` 当成 profiles 结束，否则会插到对象外层。
+        let text = r#"{
+            "profiles": {
+                "defaults": { "font": { "face": "Hack", "size": 13 }, "opacity": 66 },
+                "list": [
+                    { "guid": "a", "name": "Oh My Posh", "commandline": "C:\\Windows\\System32\\cmd.exe" }
+                ]
+            },
+            "schemes": []
+        }"#;
+        let profile = parse_terminal_profile(text).unwrap();
+
+        let out = insert_ssh_at_profile(text, &profile).unwrap();
+        let cleaned = strip_trailing_commas(&strip_json_comments(&out));
+        let value: serde_json::Value = serde_json::from_str(&cleaned).unwrap();
+        let list = value["profiles"]["list"].as_array().unwrap();
+
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["name"], "SSH-AT", "必须插在 list 内");
+        assert_eq!(list[1]["name"], "Oh My Posh");
+    }
+
+    #[test]
+    fn insert_profile_handles_empty_list() {
+        let text = r#"{"profiles":{"list":[]}}"#;
+        let profile = TerminalProfile {
+            name: "A".to_string(),
+            commandline: String::new(),
+            shell: None,
+            kind: ShellKind::Unknown,
+        };
+
+        let out = insert_ssh_at_profile(text, &profile).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["profiles"]["list"].as_array().unwrap().len(), 1);
+        // commandline 为空时退回 powershell.exe，避免 profile 起不来
+        assert!(out.contains("powershell.exe"));
+        assert!(!out.contains(",]"));
     }
 }
