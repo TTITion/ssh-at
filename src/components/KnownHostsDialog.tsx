@@ -47,6 +47,10 @@ interface KnownHostsDialogProps {
   onClose: () => void
   onAddAsHost: (entry: KnownHostEntry) => void
   onRemoved: () => void
+  /** true 时作为页面内嵌内容渲染（无遮罩、不居中） */
+  embedded?: boolean
+  /** 打开时预填的搜索词（如从主机页信任列跳转带入的主机名） */
+  initialQuery?: string
 }
 
 interface Notice {
@@ -211,6 +215,8 @@ function KnownHostsDialog({
   onClose,
   onAddAsHost,
   onRemoved,
+  embedded = false,
+  initialQuery,
 }: KnownHostsDialogProps) {
   const { t } = useTranslation()
   const [filter, setFilter] = useState<Filter>('all')
@@ -222,9 +228,12 @@ function KnownHostsDialog({
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [menuEntry, setMenuEntry] = useState<KnownHostEntry | null>(null)
 
-  // 每次打开重置筛选与选择，避免上次的残留状态
+  // 每次打开重置筛选与选择，避免上次的残留状态；
+  // 从主机页带过来的主机名作为初始搜索词。
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      if (initialQuery) setQuery(initialQuery)
+    } else {
       setFilter('all')
       setQuery('')
       setSelected([])
@@ -233,7 +242,7 @@ function KnownHostsDialog({
       setMenuAnchor(null)
       setMenuEntry(null)
     }
-  }, [open])
+  }, [open, initialQuery])
 
   const entries = report?.entries ?? []
 
@@ -351,7 +360,33 @@ function KnownHostsDialog({
 
   return (
     <>
-      <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth>
+      <Dialog
+        open={open}
+        onClose={onClose}
+        maxWidth="lg"
+        fullWidth
+        hideBackdrop={embedded}
+        disablePortal={embedded}
+        PaperProps={
+          embedded
+            ? {
+                elevation: 0,
+                sx: {
+                  m: 0,
+                  maxHeight: 'none',
+                  backgroundImage: 'none',
+                  border: '1px solid',
+                  borderColor: 'divider',
+                },
+              }
+            : undefined
+        }
+        sx={
+          embedded
+            ? { position: 'static', '& .MuiDialog-container': { height: 'auto' } }
+            : undefined
+        }
+      >
         <DialogTitle sx={{ pb: 1 }}>{t('knownHosts.title')}</DialogTitle>
 
         <DialogContent>

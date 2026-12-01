@@ -39,6 +39,7 @@ import {
 } from '@mui/icons-material'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import {
   loadSshConfig,
@@ -83,6 +84,7 @@ function HostsPage() {
   const { showToast, toastElement } = useToast()
   const queryClient = useQueryClient()
   const { t } = useTranslation()
+  const navigate = useNavigate()
 
   const { data: config, isLoading, refetch } = useQuery({
     queryKey: ['sshConfig'],
@@ -313,23 +315,45 @@ function HostsPage() {
 
   const trustChip = (host: HostEntry) => {
     const state = trustState(host)
+    // 点击信任状态直接跳到已知主机页并带上主机名筛选
+    const openKnown = () => navigate(`/known-hosts?host=${encodeURIComponent(host.host)}`)
     if (state === 'unknown') {
       return (
         <Tooltip title={t('hosts.trustUnavailableHint')} placement="top">
-          <Chip size="small" variant="outlined" label={t('hosts.trustUnavailable')} />
+          <Chip
+            size="small"
+            variant="outlined"
+            clickable
+            onClick={openKnown}
+            label={t('hosts.trustUnavailable')}
+          />
         </Tooltip>
       )
     }
     if (state === 'seen') {
       return (
         <Tooltip title={t('hosts.trustSeenHint')} placement="top">
-          <Chip size="small" variant="outlined" color="success" label={t('hosts.trustSeen')} />
+          <Chip
+            size="small"
+            variant="outlined"
+            color="success"
+            clickable
+            onClick={openKnown}
+            label={t('hosts.trustSeen')}
+          />
         </Tooltip>
       )
     }
     return (
       <Tooltip title={t('hosts.trustMissingHint')} placement="top">
-        <Chip size="small" variant="outlined" color="warning" label={t('hosts.trustMissing')} />
+        <Chip
+          size="small"
+          variant="outlined"
+          color="warning"
+          clickable
+          onClick={openKnown}
+          label={t('hosts.trustMissing')}
+        />
       </Tooltip>
     )
   }

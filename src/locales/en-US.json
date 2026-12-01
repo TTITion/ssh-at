@@ -34,14 +34,29 @@
     "IdentityFileNotExist": "Identity file does not exist: {{path}}"
   },
   "menu": {
+    "overview": "Overview",
     "hosts": "Hosts",
     "sshKeys": "SSH Keys",
+    "knownHosts": "Known Hosts",
     "configEditor": "Config Editor",
     "backups": "Backups",
     "settings": "Settings",
     "trayShow": "Show",
     "trayHide": "Hide",
     "trayQuit": "Quit"
+  },
+  "overview": {
+    "title": "Overview",
+    "subtitle": "A quick look at your local SSH setup and health checks",
+    "statHosts": "Hosts",
+    "statKeys": "Keys",
+    "statKnownHosts": "Known hosts",
+    "statBackups": "Backups",
+    "health": "Health checks",
+    "noKeyHosts": "{{count}} host(s) have no IdentityFile: {{hosts}}",
+    "allHostsHaveKey": "Every host has a key configured",
+    "unmatchedKnown": "{{count}} known_hosts record(s) don't match any configured host",
+    "invalidKnown": "{{count}} known_hosts line(s) could not be parsed"
   },
   "settings": {
     "title": "Settings",

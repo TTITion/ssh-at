@@ -1,5 +1,5 @@
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Drawer, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Typography } from '@mui/material'
-import { Computer, VpnKey, Backup, Settings, Code, Terminal } from '@mui/icons-material'
+import { Computer, VpnKey, Backup, Settings, Code, Terminal, Fingerprint, Dashboard } from '@mui/icons-material'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -7,6 +7,8 @@ import HostsPage from '../pages/HostsPage'
 import KeysPage from '../pages/KeysPage'
 import BackupsPage from '../pages/BackupsPage'
 import SettingsPage from '../pages/SettingsPage'
+import KnownHostsPage from '../pages/KnownHostsPage'
+import OverviewPage from '../pages/OverviewPage'
 import { useUnsaved } from '../contexts/UnsavedContext'
 
 // 编辑器页面（含 Monaco）按需加载，避免约 4MB 的 Monaco 打进首屏主包
@@ -22,8 +24,10 @@ function Layout() {
   const [pendingPath, setPendingPath] = useState<string | null>(null)
 
   const menuItems = [
+    { text: t('menu.overview'), icon: <Dashboard />, path: '/overview' },
     { text: t('menu.hosts'), icon: <Computer />, path: '/' },
     { text: t('menu.sshKeys'), icon: <VpnKey />, path: '/keys' },
+    { text: t('menu.knownHosts'), icon: <Fingerprint />, path: '/known-hosts' },
     { text: t('menu.configEditor'), icon: <Code />, path: '/editor' },
     { text: t('menu.backups'), icon: <Backup />, path: '/backups' },
     { text: t('menu.settings'), icon: <Settings />, path: '/settings' },
@@ -110,7 +114,9 @@ function Layout() {
       <Box component="main" sx={{ flexGrow: 1, p: 3, overflow: 'auto' }}>
         <Routes>
           <Route path="/" element={<HostsPage />} />
+          <Route path="/overview" element={<OverviewPage />} />
           <Route path="/keys" element={<KeysPage />} />
+          <Route path="/known-hosts" element={<KnownHostsPage />} />
           <Route
             path="/editor"
             element={

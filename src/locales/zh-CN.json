@@ -34,14 +34,29 @@
     "IdentityFileNotExist": "证书文件不存在: {{path}}"
   },
   "menu": {
+    "overview": "总览",
     "hosts": "主机列表",
     "sshKeys": "SSH 密钥",
+    "knownHosts": "已知主机",
     "configEditor": "配置编辑器",
     "backups": "备份管理",
     "settings": "设置",
     "trayShow": "显示",
     "trayHide": "隐藏",
     "trayQuit": "退出"
+  },
+  "overview": {
+    "title": "总览",
+    "subtitle": "本机 SSH 配置一览与健康检查",
+    "statHosts": "主机",
+    "statKeys": "密钥",
+    "statKnownHosts": "已知主机",
+    "statBackups": "备份",
+    "health": "健康检查",
+    "noKeyHosts": "{{count}} 台主机没有配置 IdentityFile：{{hosts}}",
+    "allHostsHaveKey": "所有主机都配置了密钥",
+    "unmatchedKnown": "{{count}} 条 known_hosts 记录没有匹配到配置里的主机",
+    "invalidKnown": "{{count}} 行 known_hosts 无法解析"
   },
   "settings": {
     "title": "设置",
