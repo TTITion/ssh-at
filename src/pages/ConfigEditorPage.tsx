@@ -13,22 +13,31 @@ import {
   Typography,
 } from '@mui/material'
 import { Save, RestorePage } from '@mui/icons-material'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Editor from '@monaco-editor/react'
 import { useThemeMode } from '../contexts/ThemeContext'
+import { useUnsaved } from '../contexts/UnsavedContext'
 import {
-  loadSshConfig,
-  serializeSshConfig,
-  parseSshConfig,
-  saveSshConfig,
+  parseAppError,
+  readConfigText,
   readKnownHostsText,
+  saveConfigText,
   writeKnownHostsText,
 } from '../api/tauri'
 import { useToast } from '../hooks/useToast'
 
 type FileKind = 'config' | 'known_hosts'
+
+type IssueKind = 'conflict' | 'locked' | 'error' | 'readonly'
+
+interface SaveIssue {
+  kind: IssueKind
+  message: string
+  hint?: string
+  target: FileKind
+}
 
 /** 统计行数与有效记录数（known_hosts 用）。 */
 function countRecords(text: string) {
@@ -44,75 +53,63 @@ function ConfigEditorPage() {
   const [kind, setKind] = useState<FileKind>('config')
 
   const [configText, setConfigText] = useState('')
+  const [configHash, setConfigHash] = useState('')
   const [configDirty, setConfigDirty] = useState(false)
 
   const [knownText, setKnownText] = useState('')
+  const [knownHash, setKnownHash] = useState('')
   const [knownDirty, setKnownDirty] = useState(false)
 
-  const [error, setError] = useState<string | null>(null)
+  const [issue, setIssue] = useState<SaveIssue | null>(null)
   const [pendingSwitch, setPendingSwitch] = useState<FileKind | null>(null)
   const [wipeConfirmOpen, setWipeConfirmOpen] = useState(false)
-  const [savingKnown, setSavingKnown] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   const queryClient = useQueryClient()
   const { mode } = useThemeMode()
   const { t } = useTranslation()
   const { showToast, toastElement } = useToast()
+  const { setGuard } = useUnsaved()
 
-  const {
-    data: config,
-    isLoading,
-    error: configError,
-  } = useQuery({
-    queryKey: ['sshConfig'],
-    queryFn: loadSshConfig,
+  // 编辑器读原文：一次 IPC 拿到内容 + 指纹，不再 parse→serialize 两次往返。
+  const configQuery = useQuery({
+    queryKey: ['sshConfigText'],
+    queryFn: readConfigText,
+    staleTime: 60_000,
   })
 
-  const { data: knownFile, isLoading: knownLoading } = useQuery({
+  // known_hosts 直接预取，切换标签时不再等一次 IPC。
+  const knownQuery = useQuery({
     queryKey: ['knownHostsText'],
     queryFn: readKnownHostsText,
-    enabled: kind === 'known_hosts',
-  })
-
-  const serializeMutation = useMutation({
-    mutationFn: serializeSshConfig,
-    onSuccess: (text) => setConfigText(text),
-  })
-
-  const saveConfigMutation = useMutation({
-    mutationFn: async (text: string) => {
-      const parsed = await parseSshConfig(text)
-      await saveSshConfig(parsed)
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
-      queryClient.invalidateQueries({ queryKey: ['backups'] })
-      queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
-      setConfigDirty(false)
-      setError(null)
-      showToast(t('config.savedConfig'))
-    },
-    onError: (err: Error) => setError(err.message),
+    staleTime: 60_000,
   })
 
   useEffect(() => {
-    if (config && !configDirty) {
-      serializeMutation.mutate(config)
+    if (configQuery.data && !configDirty) {
+      setConfigText(configQuery.data.content)
+      setConfigHash(configQuery.data.hash)
     }
-    // 只在配置数据变化时重新序列化，避免覆盖用户的编辑
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config])
+  }, [configQuery.data, configDirty])
 
   useEffect(() => {
-    if (knownFile && !knownDirty) {
-      setKnownText(knownFile.content)
+    if (knownQuery.data && !knownDirty) {
+      setKnownText(knownQuery.data.content)
+      setKnownHash(knownQuery.data.hash)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [knownFile])
+  }, [knownQuery.data, knownDirty])
 
   const currentText = kind === 'config' ? configText : knownText
   const dirty = kind === 'config' ? configDirty : knownDirty
   const stats = useMemo(() => countRecords(currentText), [currentText])
+
+  // 把脏状态交给 Layout，切换页面时会被拦一下
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+  useEffect(() => {
+    setGuard(() => dirtyRef.current)
+    return () => setGuard(null)
+  }, [setGuard])
 
   const handleEditorChange = (value: string | undefined) => {
     const next = value ?? ''
@@ -123,11 +120,11 @@ function ConfigEditorPage() {
       setKnownText(next)
       setKnownDirty(true)
     }
-    setError(null)
+    setIssue(null)
   }
 
   const switchTo = (next: FileKind) => {
-    setError(null)
+    setIssue(null)
     setKind(next)
   }
 
@@ -141,54 +138,133 @@ function ConfigEditorPage() {
   }
 
   const handleReset = () => {
-    setError(null)
+    setIssue(null)
     if (kind === 'config') {
-      queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
       setConfigDirty(false)
+      void configQuery.refetch()
     } else {
-      queryClient.invalidateQueries({ queryKey: ['knownHostsText'] })
       setKnownDirty(false)
+      void knownQuery.refetch()
     }
   }
 
-  const handleSave = () => {
-    if (kind === 'config') {
-      saveConfigMutation.mutate(configText)
+  const reloadFromDisk = (target: FileKind) => {
+    setIssue(null)
+    if (target === 'config') {
+      setConfigDirty(false)
+      void configQuery.refetch()
     } else {
-      void saveKnown(false)
+      setKnownDirty(false)
+      void knownQuery.refetch()
     }
   }
 
-  const saveKnown = async (allowEmpty: boolean) => {
-    setSavingKnown(true)
-    setError(null)
+  const saveConfig = async (force = false, expectHash = configHash) => {
+    setSaving(true)
+    setIssue(null)
     try {
-      const outcome = await writeKnownHostsText(knownText, allowEmpty)
-      setKnownDirty(false)
+      const outcome = await saveConfigText(configText, expectHash || undefined, force)
+      setConfigText(outcome.content)
+      setConfigHash(outcome.hash)
+      setConfigDirty(false)
+      showToast(
+        outcome.backup_path
+          ? t('config.savedWithBackup', { path: outcome.backup_path })
+          : t('config.savedConfig'),
+      )
+      queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
+      queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
+      queryClient.invalidateQueries({ queryKey: ['backups'] })
+    } catch (error) {
+      const parsed = parseAppError(error)
+      const issueKind: IssueKind =
+        parsed.code === 'CONFLICT'
+          ? 'conflict'
+          : parsed.code === 'PERMISSION_DENIED'
+            ? 'readonly'
+            : parsed.code === 'FILE_LOCKED'
+              ? 'locked'
+              : 'error'
+      setIssue({
+        kind: issueKind,
+        message: parsed.message,
+        hint: parsed.hint,
+        target: 'config',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveKnown = async (allowEmpty: boolean, force = false, expectHash = knownHash) => {
+    setSaving(true)
+    setIssue(null)
+    try {
+      const outcome = await writeKnownHostsText(
+        knownText,
+        allowEmpty,
+        expectHash || undefined,
+        force,
+      )
       setWipeConfirmOpen(false)
+      setKnownDirty(false)
+      // 重新取一次指纹，避免下一次保存误判冲突
+      void knownQuery.refetch()
       showToast(
         t('config.savedKnown', {
           count: outcome.key_count,
           path: outcome.backup_path ?? t('config.noBackupNeeded'),
         }),
       )
-      queryClient.invalidateQueries({ queryKey: ['knownHostsText'] })
       queryClient.invalidateQueries({ queryKey: ['knownHosts'] })
+      queryClient.invalidateQueries({ queryKey: ['backups'] })
       queryClient.invalidateQueries({ queryKey: ['sshConfig'] })
-    } catch (err) {
-      const message = String(err)
-      // 后端在这种情况下会要求显式确认
-      if (!allowEmpty && message.includes('清空')) {
+    } catch (error) {
+      const parsed = parseAppError(error)
+
+      // 后端要求显式确认「会清空全部记录」
+      if (!allowEmpty && parsed.message.includes('清空')) {
         setWipeConfirmOpen(true)
-      } else {
-        setError(message)
+        return
       }
+
+      const issueKind: IssueKind =
+        parsed.code === 'CONFLICT'
+          ? 'conflict'
+          : parsed.code === 'PERMISSION_DENIED'
+            ? 'readonly'
+            : parsed.code === 'FILE_LOCKED'
+              ? 'locked'
+              : 'error'
+      setIssue({
+        kind: issueKind,
+        message: parsed.message,
+        hint: parsed.hint,
+        target: 'known_hosts',
+      })
     } finally {
-      setSavingKnown(false)
+      setSaving(false)
     }
   }
 
-  if (isLoading) {
+  const handleSave = () => {
+    if (kind === 'config') {
+      void saveConfig()
+    } else {
+      void saveKnown(false)
+    }
+  }
+
+  const retrySave = (target: FileKind, force: boolean) => {
+    setIssue(null)
+    if (target === 'config') {
+      void saveConfig(force, force ? '' : configHash)
+    } else {
+      void saveKnown(false, force, force ? '' : knownHash)
+    }
+  }
+
+  if (configQuery.isLoading) {
     return (
       <Box sx={{ p: 3 }}>
         <Typography>{t('config.loading')}</Typography>
@@ -196,18 +272,18 @@ function ConfigEditorPage() {
     )
   }
 
-  if (configError) {
+  if (configQuery.error) {
     return (
       <Box sx={{ p: 3 }}>
         <Alert severity="error">
-          {t('config.loadError')}: {(configError as Error).message}
+          {t('config.loadError')}: {parseAppError(configQuery.error).message}
         </Alert>
       </Box>
     )
   }
 
   const filePath =
-    kind === 'config' ? '~/.ssh/config' : knownFile?.path ?? '~/.ssh/known_hosts'
+    kind === 'config' ? '~/.ssh/config' : knownQuery.data?.path ?? '~/.ssh/known_hosts'
 
   return (
     <Box>
@@ -235,18 +311,16 @@ function ConfigEditorPage() {
         </Box>
 
         <Box sx={{ display: 'flex', gap: 1 }}>
-          <Button startIcon={<RestorePage />} onClick={handleReset} disabled={!dirty}>
+          <Button startIcon={<RestorePage />} onClick={handleReset} disabled={!dirty || saving}>
             {t('config.reset')}
           </Button>
           <Button
             variant="contained"
             startIcon={<Save />}
             onClick={handleSave}
-            disabled={!dirty || saveConfigMutation.isPending || savingKnown}
+            disabled={!dirty || saving}
           >
-            {saveConfigMutation.isPending || savingKnown
-              ? t('config.saving')
-              : t('config.save')}
+            {saving ? t('config.saving') : t('config.save')}
           </Button>
         </Box>
       </Box>
@@ -258,16 +332,22 @@ function ConfigEditorPage() {
         sx={{ fontFamily: 'monospace', mb: 1.5 }}
       >
         {filePath}
-        {kind === 'known_hosts' && knownFile && !knownFile.exists && (
+        {kind === 'known_hosts' && knownQuery.data && !knownQuery.data.exists && (
           <Box component="span" sx={{ ml: 1, color: 'warning.main' }}>
             {t('config.knownMissing')}
           </Box>
         )}
+        {(kind === 'config' ? configQuery.data?.readonly : knownQuery.data?.readonly) && (
+          <Box component="span" sx={{ ml: 1, color: 'error.main' }}>
+            {t('config.readonlyBadge')}
+          </Box>
+        )}
       </Typography>
 
-      {error && (
+      {issue && issue.kind === 'error' && (
         <Alert severity="error" sx={{ mb: 2, whiteSpace: 'pre-wrap' }}>
-          {t('config.parseError')}: {error}
+          {t('config.saveFailed')}: {issue.message}
+          {issue.hint ? ` — ${issue.hint}` : ''}
         </Alert>
       )}
 
@@ -277,13 +357,15 @@ function ConfigEditorPage() {
 
       <Paper sx={{ height: 'calc(100vh - 300px)', overflow: 'hidden' }}>
         <Editor
-          key={kind}
+          /* 用 path 切 model，不卸载编辑器：切换文件不再重建 Monaco 实例 */
+          path={kind === 'config' ? 'ssh-config' : 'known-hosts'}
           height="100%"
           defaultLanguage="plaintext"
           theme={mode === 'dark' ? 'vs-dark' : 'light'}
           value={currentText}
           onChange={handleEditorChange}
-          loading={<Typography sx={{ p: 2 }}>{knownLoading ? t('config.loading') : ''}</Typography>}
+          keepCurrentModel
+          loading={<Typography sx={{ p: 2 }}>{t('config.loading')}</Typography>}
           options={{
             minimap: { enabled: false },
             fontSize: 14,
@@ -333,6 +415,62 @@ function ConfigEditorPage() {
         </DialogActions>
       </Dialog>
 
+      {/* 保存受阻：冲突 / 被占用 / 只读 */}
+      <Dialog open={Boolean(issue && issue.kind !== 'error')} onClose={() => setIssue(null)}>
+        <DialogTitle>
+          {issue?.kind === 'conflict' ? t('config.conflictTitle') : t('config.lockedTitle')}
+        </DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ whiteSpace: 'pre-wrap' }}>
+            {issue?.kind === 'conflict' ? t('config.conflictBody') : t('config.lockedBody')}
+          </DialogContentText>
+          {issue?.message && (
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.5 }}>
+              {issue.message}
+            </Typography>
+          )}
+          {issue?.hint && (
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+              {issue.hint}
+            </Typography>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setIssue(null)} disabled={saving}>
+            {t('common.cancel')}
+          </Button>
+          {issue?.kind === 'conflict' ? (
+            <>
+              <Button onClick={() => issue && reloadFromDisk(issue.target)} disabled={saving}>
+                {t('config.reloadFromDisk')}
+              </Button>
+              <Button
+                color="warning"
+                variant="contained"
+                onClick={() => issue && retrySave(issue.target, true)}
+                disabled={saving}
+              >
+                {t('config.overwriteDisk')}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={() => issue && retrySave(issue.target, false)} disabled={saving}>
+                {t('config.retry')}
+              </Button>
+              <Button
+                color="warning"
+                variant="contained"
+                onClick={() => issue && retrySave(issue.target, true)}
+                disabled={saving || issue?.kind === 'readonly'}
+              >
+                {t('config.forceWrite')}
+              </Button>
+            </>
+          )}
+        </DialogActions>
+      </Dialog>
+
       {/* 清空全部记录的二次确认 */}
       <Dialog open={wipeConfirmOpen} onClose={() => setWipeConfirmOpen(false)}>
         <DialogTitle>{t('config.wipeTitle')}</DialogTitle>
@@ -340,10 +478,15 @@ function ConfigEditorPage() {
           <DialogContentText>{t('config.wipeBody')}</DialogContentText>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setWipeConfirmOpen(false)} disabled={savingKnown}>
+          <Button onClick={() => setWipeConfirmOpen(false)} disabled={saving}>
             {t('common.cancel')}
           </Button>
-          <Button color="error" variant="contained" onClick={() => void saveKnown(true)} disabled={savingKnown}>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => void saveKnown(true)}
+            disabled={saving}
+          >
             {t('config.wipeConfirm')}
           </Button>
         </DialogActions>

@@ -1,12 +1,14 @@
-import { Box, Drawer, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Typography } from '@mui/material'
+import { Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Drawer, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Typography } from '@mui/material'
 import { Computer, VpnKey, Backup, Settings, Code, Terminal } from '@mui/icons-material'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import HostsPage from '../pages/HostsPage'
 import KeysPage from '../pages/KeysPage'
 import BackupsPage from '../pages/BackupsPage'
 import SettingsPage from '../pages/SettingsPage'
 import ConfigEditorPage from '../pages/ConfigEditorPage'
+import { useUnsaved } from '../contexts/UnsavedContext'
 
 const drawerWidth = 240
 
@@ -14,6 +16,8 @@ function Layout() {
   const navigate = useNavigate()
   const location = useLocation()
   const { t } = useTranslation()
+  const { hasUnsaved } = useUnsaved()
+  const [pendingPath, setPendingPath] = useState<string | null>(null)
 
   const menuItems = [
     { text: t('menu.hosts'), icon: <Computer />, path: '/' },
@@ -22,6 +26,16 @@ function Layout() {
     { text: t('menu.backups'), icon: <Backup />, path: '/backups' },
     { text: t('menu.settings'), icon: <Settings />, path: '/settings' },
   ]
+
+  // 编辑器有未保存内容时，先确认再离开（否则切页会把编辑丢掉）
+  const go = (path: string) => {
+    if (path === location.pathname) return
+    if (hasUnsaved()) {
+      setPendingPath(path)
+      return
+    }
+    navigate(path)
+  }
 
   return (
     <Box sx={{ display: 'flex', height: '100vh' }}>
@@ -81,7 +95,7 @@ function Layout() {
               <ListItem key={item.text} disablePadding>
                 <ListItemButton
                   selected={location.pathname === item.path}
-                  onClick={() => navigate(item.path)}
+                  onClick={() => go(item.path)}
                 >
                   <ListItemIcon>{item.icon}</ListItemIcon>
                   <ListItemText primary={item.text} />
@@ -100,6 +114,28 @@ function Layout() {
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
       </Box>
+
+      {/* 有未保存的编辑时离开页面要确认 */}
+      <Dialog open={Boolean(pendingPath)} onClose={() => setPendingPath(null)}>
+        <DialogTitle>{t('common.leaveTitle')}</DialogTitle>
+        <DialogContent>
+          <DialogContentText>{t('common.leaveBody')}</DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPendingPath(null)}>{t('common.cancel')}</Button>
+          <Button
+            color="warning"
+            variant="contained"
+            onClick={() => {
+              const next = pendingPath
+              setPendingPath(null)
+              if (next) navigate(next)
+            }}
+          >
+            {t('common.leaveConfirm')}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }
