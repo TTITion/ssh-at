@@ -1,12 +1,18 @@
 name: Build x86_64 Release
 
-# 只有打 tag（或手动触发）才构建。
+# 只有打 tag、推 ci/* 分支、或手动触发才构建。
 # 以前 main 也在触发列表里，于是「合并 PR」+「打 tag」各编译一次全量 Rust，
 # 一次发版要等两遍 8 分钟的构建。现在合并完全不等，只有 tag 这一次。
+#
+# ci/* 分支是「要测试包」的快捷通道：推上去只构建并上传 artifact，
+# 不建 Release（非 tag 推送时 RELEASE_TAG 为空）。CI 里的 cargo test 只验证
+# 编译和单测，没有安装包产物，真机实测仍然需要一个 exe。
 on:
   push:
     tags:
       - 'v*'
+    branches:
+      - 'ci/**'
   workflow_dispatch:
     inputs:
       tag:
