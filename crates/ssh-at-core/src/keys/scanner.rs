@@ -293,23 +293,6 @@ async fn get_file_created(path: &PathBuf) -> Option<String> {
     None
 }
 
-/// Get all unique key paths referenced in SSH config
-pub async fn get_config_key_paths() -> Result<Vec<PathBuf>> {
-    let config = load_config().await?;
-    let mut paths = HashSet::new();
-
-    for host in &config.hosts {
-        for identity_file in &host.identity_file {
-            let expanded = expand_tilde_path(identity_file);
-            if expanded.exists() {
-                paths.insert(expanded);
-            }
-        }
-    }
-
-    Ok(paths.into_iter().collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

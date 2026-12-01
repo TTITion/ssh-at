@@ -11,23 +11,6 @@ pub struct SshConfig {
     pub global_options: HashMap<String, String>,
 }
 
-// Simplified version for Tauri IPC - avoid nested HashMap
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HostEntrySimple {
-    pub host: String,
-    pub hostname: Option<String>,
-    pub user: Option<String>,
-    pub port: Option<u16>,
-    pub identity_file: Option<String>,  // PathBuf -> String
-    pub proxy_jump: Option<String>,
-    pub proxy_command: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SshConfigSimple {
-    pub hosts: Vec<HostEntrySimple>,
-}
-
 // identity_file 可能是一个路径或多个路径：
 // - 旧前端/单值场景传字符串；
 // - 新前端传字符串数组；
