@@ -307,7 +307,7 @@ function HostsPage() {
       hostname: entry.host,
       user: '',
       port: entry.port,
-      identity_file: '',
+      identity_file: [],
       proxy_jump: '',
       proxy_command: '',
     })
@@ -584,15 +584,15 @@ function HostsPage() {
                       {host.port ?? 22}
                     </TableCell>
                     <TableCell sx={{ py: 1.5 }}>
-                      {host.identity_file ? (
-                        <Typography
-                          variant="body2"
-                          fontFamily="monospace"
-                          noWrap
-                          title={host.identity_file}
-                        >
-                          {fileName(host.identity_file)}
-                        </Typography>
+                      {host.identity_file && host.identity_file.length > 0 ? (
+                        <Tooltip title={host.identity_file.join('、')} placement="top">
+                          <Typography variant="body2" fontFamily="monospace" noWrap>
+                            {fileName(host.identity_file[0])}
+                            {host.identity_file.length > 1
+                              ? ` +${host.identity_file.length - 1}`
+                              : ''}
+                          </Typography>
+                        </Tooltip>
                       ) : (
                         <Typography variant="body2" color="text.disabled">
                           —

@@ -28,8 +28,11 @@ pub struct SshConfigSimple {
     pub hosts: Vec<HostEntrySimple>,
 }
 
-// Custom deserializer for PathBuf that accepts both String and PathBuf
-fn deserialize_pathbuf<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
+// identity_file 可能是一个路径或多个路径：
+// - 旧前端/单值场景传字符串；
+// - 新前端传字符串数组；
+// - 缺省或空字符串视为没有配置。
+fn deserialize_pathbuf_vec<'de, D>(deserializer: D) -> Result<Vec<PathBuf>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -37,15 +40,34 @@ where
     let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
 
     match value {
-        None => Ok(None),
+        None => Ok(Vec::new()),
         Some(serde_json::Value::String(s)) => {
             if s.is_empty() {
-                Ok(None)
+                Ok(Vec::new())
             } else {
-                Ok(Some(PathBuf::from(s)))
+                Ok(vec![PathBuf::from(s)])
             }
-        },
-        Some(v) => Err(D::Error::custom(format!("Expected string for identity_file, got: {:?}", v))),
+        }
+        Some(serde_json::Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    serde_json::Value::String(s) if !s.is_empty() => out.push(PathBuf::from(s)),
+                    serde_json::Value::Null => {}
+                    other => {
+                        return Err(D::Error::custom(format!(
+                            "Expected string in identity_file array, got: {:?}",
+                            other
+                        )))
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Some(v) => Err(D::Error::custom(format!(
+            "Expected string or array for identity_file, got: {:?}",
+            v
+        ))),
     }
 }
 
@@ -58,8 +80,8 @@ pub struct HostEntry {
     pub hostname: Option<String>,
     pub user: Option<String>,
     pub port: Option<u16>,
-    #[serde(deserialize_with = "deserialize_pathbuf")]
-    pub identity_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "deserialize_pathbuf_vec")]
+    pub identity_file: Vec<PathBuf>,
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub forward_agent: Option<bool>,
@@ -85,7 +107,7 @@ impl HostEntry {
             hostname: None,
             user: None,
             port: None,
-            identity_file: None,
+            identity_file: Vec::new(),
             proxy_jump: None,
             proxy_command: None,
             forward_agent: None,

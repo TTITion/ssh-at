@@ -18,7 +18,7 @@ function OverviewPage() {
   const { data: backups } = useQuery({ queryKey: ['backups'], queryFn: listBackups })
 
   const hosts = config?.hosts ?? []
-  const hostsWithoutKey = hosts.filter((host) => !host.identity_file)
+  const hostsWithoutKey = hosts.filter((host) => (host.identity_file ?? []).length === 0)
 
   const stats = [
     { label: t('overview.statHosts'), value: hosts.length, path: '/' },

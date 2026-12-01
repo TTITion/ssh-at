@@ -8,7 +8,7 @@ export interface HostEntry {
   hostname?: string
   user?: string
   port?: number
-  identity_file?: string
+  identity_file?: string[]
   proxy_jump?: string
   proxy_command?: string
   forward_agent?: boolean

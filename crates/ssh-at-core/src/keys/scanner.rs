@@ -56,7 +56,7 @@ async fn scan_keys_impl(home: Option<&Path>) -> Result<Vec<KeyInfo>> {
 
     // Collect all unique IdentityFile paths from config
     for host in &config.hosts {
-        if let Some(ref identity_file) = host.identity_file {
+        for identity_file in &host.identity_file {
             let path = expand_tilde_path_impl(identity_file, home);
             if scanned_paths.insert(path.clone()) && path.exists() {
                 if let Ok(key_info) = scan_key_file(&path).await {
@@ -299,7 +299,7 @@ pub async fn get_config_key_paths() -> Result<Vec<PathBuf>> {
     let mut paths = HashSet::new();
 
     for host in &config.hosts {
-        if let Some(ref identity_file) = host.identity_file {
+        for identity_file in &host.identity_file {
             let expanded = expand_tilde_path(identity_file);
             if expanded.exists() {
                 paths.insert(expanded);

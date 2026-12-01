@@ -78,7 +78,7 @@ fn apply_option_to_host(host: &mut HostEntry, key: &str, value: &str) {
         "hostname" => host.hostname = Some(value.to_string()),
         "user" => host.user = Some(value.to_string()),
         "port" => host.port = value.parse().ok(),
-        "identityfile" => host.identity_file = Some(PathBuf::from(value)),
+        "identityfile" => host.identity_file.push(PathBuf::from(value)),
         "proxyjump" => host.proxy_jump = Some(value.to_string()),
         "proxycommand" => host.proxy_command = Some(value.to_string()),
         "forwardagent" => host.forward_agent = parse_yes_no(value),

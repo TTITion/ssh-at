@@ -104,31 +104,36 @@ fn validate_port(port: u16) -> Result<(), ValidationError> {
     Ok(())
 }
 
-// Validation helper: check if identity file exists (REQUIRED field)
-fn validate_identity_file(identity_file: &Option<std::path::PathBuf>) -> Result<(), ValidationError> {
+// Validation helper: ensure each identity file exists (at least one required)
+fn validate_identity_file(identity_files: &[std::path::PathBuf]) -> Result<(), ValidationError> {
     // Identity file is required for SSH authentication
-    let identity_file = identity_file.as_ref()
-        .ok_or(ValidationError::IdentityFileRequired)?;
-
-    let path_str = identity_file.to_string_lossy();
-    let trimmed = path_str.trim();
-
-    if trimmed.is_empty() {
-        return Err(ValidationError::IdentityFileEmpty);
+    if identity_files.is_empty() {
+        return Err(ValidationError::IdentityFileRequired);
     }
 
-    let expanded_path = if let Some(stripped) = trimmed.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            home.join(stripped)
-        } else {
-            return Err(ValidationError::IdentityFileExpandFailed);
-        }
-    } else {
-        identity_file.clone()
-    };
+    for identity_file in identity_files {
+        let path_str = identity_file.to_string_lossy();
+        let trimmed = path_str.trim();
 
-    if !expanded_path.exists() {
-        return Err(ValidationError::IdentityFileNotExist { path: trimmed.to_string() });
+        if trimmed.is_empty() {
+            return Err(ValidationError::IdentityFileEmpty);
+        }
+
+        let expanded_path = if let Some(stripped) = trimmed.strip_prefix("~/") {
+            if let Some(home) = dirs::home_dir() {
+                home.join(stripped)
+            } else {
+                return Err(ValidationError::IdentityFileExpandFailed);
+            }
+        } else {
+            identity_file.clone()
+        };
+
+        if !expanded_path.exists() {
+            return Err(ValidationError::IdentityFileNotExist {
+                path: trimmed.to_string(),
+            });
+        }
     }
 
     Ok(())

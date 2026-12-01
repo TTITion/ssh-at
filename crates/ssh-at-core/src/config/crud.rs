@@ -371,7 +371,7 @@ pub fn serialize_ssh_config(config: &SshConfig) -> Result<String> {
         if let Some(port) = host.port {
             output.push_str(&format!("  Port {}\n", port));
         }
-        if let Some(ref identity_file) = host.identity_file {
+        for identity_file in &host.identity_file {
             output.push_str(&format!("  IdentityFile {}\n", identity_file.display()));
         }
         if let Some(ref proxy_jump) = host.proxy_jump {
@@ -441,7 +441,7 @@ mod tests {
             hostname: Some("example.com".to_string()),
             user: Some("testuser".to_string()),
             port: Some(22),
-            identity_file: None,
+            identity_file: Vec::new(),
             proxy_jump: None,
             proxy_command: None,
             forward_agent: None,
@@ -505,7 +505,7 @@ mod tests {
             hostname: Some("full.com".to_string()),
             user: Some("admin".to_string()),
             port: Some(2222),
-            identity_file: Some(PathBuf::from("~/.ssh/id_rsa")),
+            identity_file: vec![PathBuf::from("~/.ssh/id_rsa")],
             proxy_jump: Some("bastion".to_string()),
             proxy_command: Some("ssh -W %h:%p bastion".to_string()),
             forward_agent: Some(true),

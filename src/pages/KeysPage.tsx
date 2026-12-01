@@ -189,10 +189,10 @@ function KeysPage() {
                           <Chip label={`${key.size} ${t('keys.bits')}`} size="small" variant="outlined" />
                         )}
                         {(() => {
-                          const used = (sshConfig?.hosts ?? []).filter(
-                            (host) =>
-                              host.identity_file &&
-                              fileName(host.identity_file) === fileName(key.path),
+                          const used = (sshConfig?.hosts ?? []).filter((host) =>
+                            (host.identity_file ?? []).some(
+                              (file) => fileName(file) === fileName(key.path),
+                            ),
                           )
                           if (used.length === 0) return null
                           return (

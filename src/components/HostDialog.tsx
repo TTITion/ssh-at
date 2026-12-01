@@ -67,7 +67,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
     hostname: '',
     user: '',
     port: 22,
-    identity_file: '',
+    identity_file: [],
     proxy_jump: '',
     proxy_command: '',
     forward_agent: undefined,
@@ -118,7 +118,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
         hostname: prefill?.hostname ?? '',
         user: prefill?.user ?? '',
         port: prefill?.port ?? 22,
-        identity_file: prefill?.identity_file ?? '',
+        identity_file: prefill?.identity_file ?? [],
         proxy_jump: prefill?.proxy_jump ?? '',
         proxy_command: prefill?.proxy_command ?? '',
         forward_agent: undefined,
@@ -166,13 +166,14 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
     setFormData((prev) => ({ ...prev, [field]: value }))
   }
 
-  const handleIdentityFileChange = (value: string | null) => {
+  const handleIdentityFileChange = (values: string[]) => {
+    const cleaned = values.map((v) => v.trim()).filter(Boolean)
     setFormData((prev) => ({
       ...prev,
-      identity_file: value || '',
-      // Auto-fill SSH algorithm configurations when certificate is selected
-      pubkey_accepted_key_types: value ? '+ssh-rsa' : '',
-      host_key_algorithms: value ? '+ssh-rsa' : '',
+      identity_file: cleaned,
+      // Auto-fill SSH algorithm configurations when a certificate is selected
+      pubkey_accepted_key_types: cleaned.length > 0 ? '+ssh-rsa' : '',
+      host_key_algorithms: cleaned.length > 0 ? '+ssh-rsa' : '',
     }))
   }
 
@@ -234,7 +235,7 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
       hostname: trimmedHostname,
       user: trimmedUser,
       port: formData.port === 22 ? undefined : formData.port, // 22 是默认端口，不保存
-      identity_file: formData.identity_file?.trim() || undefined,
+      identity_file: (formData.identity_file ?? []).map((file) => file.trim()).filter(Boolean),
       proxy_jump: formData.proxy_jump?.trim() || undefined,
       proxy_command: formData.proxy_command?.trim() || undefined,
       forward_agent: formData.forward_agent, // 保持原值，如果是 undefined 就是 undefined
@@ -352,12 +353,12 @@ function HostDialog({ open, host, prefill, onClose, onSave }: HostDialogProps) {
 
             <Grid item xs={12} sm={6}>
               <Autocomplete
+                multiple
                 fullWidth
                 freeSolo
                 options={sshKeys?.map((key) => key.path) || []}
-                value={formData.identity_file || ''}
-                onChange={(_, value) => handleIdentityFileChange(value)}
-                onInputChange={(_, value) => handleIdentityFileChange(value)}
+                value={formData.identity_file ?? []}
+                onChange={(_, value) => handleIdentityFileChange(value as string[])}
                 renderInput={(params) => (
                   <TextField
                     {...params}
