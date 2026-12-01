@@ -8,6 +8,8 @@
 
 use crate::config::HostEntry;
 use serde::{Deserialize, Serialize};
+use ssh_at_storage::backup::{create_backup_sync, BackupKind};
+use ssh_at_storage::file_io;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -27,7 +29,9 @@ pub struct KnownHostEntry {
     pub duplicate_types: Vec<String>,
     /// `@cert-authority` / `@revoked` 等标记（去重）
     pub markers: Vec<String>,
-    /// 命中的 SSH config 主机别名；None 表示主机列表里没有
+    /// 命中的 SSH config 主机别名（可能不止一个：同一目标地址配了多个别名，如 tt / ttp）
+    pub matched_hosts: Vec<String>,
+    /// 兼容旧字段：取 `matched_hosts` 的第一个
     pub matched_host: Option<String>,
     /// 该主机的记录里含 `@revoked`（已被显式吊销）
     pub revoked: bool,
@@ -57,6 +61,22 @@ pub struct KnownHostsReport {
     pub hashed_count: usize,
     /// 无法解析的行数
     pub invalid_count: usize,
+    /// 每个 SSH config 主机的信任状态（按主机独立判定，不共享别名）
+    pub trust: Vec<HostTrust>,
+}
+
+/// 单个 SSH config 主机的信任状态。
+#[derive(Debug, Clone, Serialize)]
+pub struct HostTrust {
+    pub host: String,
+    pub hostname: String,
+    pub port: u16,
+    pub seen: bool,
+    pub record_count: usize,
+    pub key_types: Vec<String>,
+    /// 同一种密钥算法出现多行：服务器换钥后旧记录没清
+    pub duplicate: bool,
+    pub revoked: bool,
 }
 
 /// 删除目标：主机名 + 端口（可选限定密钥类型）。
@@ -119,6 +139,9 @@ pub struct RawFile {
     pub path: String,
     pub exists: bool,
     pub content: String,
+    /// 内容指纹，保存时作为冲突检测基准
+    pub hash: String,
+    pub readonly: bool,
 }
 
 /// 原始文本保存结果。
@@ -175,6 +198,7 @@ pub fn load_known_hosts(hosts: &[HostEntry]) -> KnownHostsReport {
         revoked_count: 0,
         hashed_count: 0,
         invalid_count: 0,
+        trust: Vec::new(),
     };
 
     let Some(path) = known_hosts_path() else {
@@ -211,7 +235,59 @@ pub fn load_known_hosts(hosts: &[HostEntry]) -> KnownHostsReport {
         .filter(|e| !e.duplicate_types.is_empty())
         .count();
     report.revoked_count = report.entries.iter().filter(|e| e.revoked).count();
+    report.trust = resolve_trust(hosts, &report.entries);
     report
+}
+
+/// 按每个 Host 自己的「目标地址 + 端口」判定信任状态。
+///
+/// 这是 v0.3.0 修复的核心：以前靠 `entry.matched_host` 反查，一条记录只归属
+/// 第一个命中的别名，`tt` / `ttp` 这种同目标双别名里，第二个永远显示「未见」。
+pub fn resolve_trust(hosts: &[HostEntry], entries: &[KnownHostEntry]) -> Vec<HostTrust> {
+    hosts
+        .iter()
+        .map(|host| {
+            let port = host.port.unwrap_or(22);
+            let alias = normalize_host(&host.host);
+            let hostname = host
+                .hostname
+                .as_deref()
+                .map(normalize_host)
+                .filter(|value| !value.is_empty());
+
+            let matched: Vec<&KnownHostEntry> = entries
+                .iter()
+                .filter(|entry| {
+                    entry.port == port
+                        && (Some(&entry.host) == hostname.as_ref() || entry.host == alias)
+                })
+                .collect();
+
+            let mut key_types: Vec<String> = Vec::new();
+            for entry in &matched {
+                for key_type in &entry.key_types {
+                    if !key_types.contains(key_type) {
+                        key_types.push(key_type.clone());
+                    }
+                }
+            }
+
+            let record_count = matched.iter().map(|entry| entry.key_count).sum();
+            let duplicate = matched.iter().any(|entry| !entry.duplicate_types.is_empty());
+            let revoked = matched.iter().any(|entry| entry.revoked);
+
+            HostTrust {
+                host: host.host.clone(),
+                hostname: hostname.unwrap_or_else(|| alias.clone()),
+                port,
+                seen: record_count > 0,
+                record_count,
+                key_types,
+                duplicate,
+                revoked,
+            }
+        })
+        .collect()
 }
 
 /// 解析 known_hosts 文本，按「主机+端口」聚合同一主机的多个密钥。
@@ -357,10 +433,18 @@ fn link(entries: Vec<ParsedEntry>, hosts: &[HostEntry]) -> Vec<KnownHostEntry> {
     entries
         .into_iter()
         .map(|entry| {
-            let matched_host = targets
-                .iter()
-                .find(|(target, port, _)| *target == entry.host && *port == entry.port)
-                .map(|(_, _, alias)| alias.clone());
+            // 一条记录可能同时被多个别名引用（同一目标地址配了 tt / ttp）。
+            // 这里全部收集，避免「第二个别名永远匹配不到」。
+            let mut matched_hosts: Vec<String> = Vec::new();
+            for (target, port, alias) in targets.iter() {
+                if *target == entry.host
+                    && *port == entry.port
+                    && !matched_hosts.iter().any(|name| name == alias)
+                {
+                    matched_hosts.push(alias.clone());
+                }
+            }
+            let matched_host = matched_hosts.first().cloned();
 
             let revoked = entry.markers.iter().any(|m| m == "@revoked");
             let duplicate_types = entry
@@ -378,6 +462,7 @@ fn link(entries: Vec<ParsedEntry>, hosts: &[HostEntry]) -> Vec<KnownHostEntry> {
                 key_count: entry.key_count,
                 duplicate_types,
                 markers: entry.markers,
+                matched_hosts,
                 matched_host,
                 revoked,
             }
@@ -392,22 +477,14 @@ fn link(entries: Vec<ParsedEntry>, hosts: &[HostEntry]) -> Vec<KnownHostEntry> {
 /// 读取 known_hosts 原文。文件不存在时返回 `exists: false` + 空内容。
 pub fn read_raw() -> Result<RawFile, String> {
     let path = known_hosts_path().ok_or_else(|| "无法定位 ~/.ssh/known_hosts".to_string())?;
-
-    if !path.exists() {
-        return Ok(RawFile {
-            path: path.display().to_string(),
-            exists: false,
-            content: String::new(),
-        });
-    }
-
-    let content =
-        std::fs::read_to_string(&path).map_err(|e| format!("读取 known_hosts 失败: {e}"))?;
+    let snapshot = file_io::read_text(&path).map_err(|e| e.json())?;
 
     Ok(RawFile {
-        path: path.display().to_string(),
-        exists: true,
-        content,
+        path: snapshot.path,
+        exists: snapshot.exists,
+        content: snapshot.content,
+        hash: snapshot.hash,
+        readonly: snapshot.readonly,
     })
 }
 
@@ -471,11 +548,27 @@ pub fn validate_raw(content: &str) -> Vec<ValidationIssue> {
 /// - 若原本有记录、新内容里一条有效记录都没有，必须显式 `allow_empty`；
 /// - 写前备份，写后原子替换，换行风格沿用原文件。
 pub fn write_raw(content: &str, allow_empty: bool) -> Result<WriteOutcome, String> {
-    let path = known_hosts_path().ok_or_else(|| "无法定位 ~/.ssh/known_hosts".to_string())?;
-    write_raw_at(&path, content, allow_empty)
+    write_raw_guarded(content, allow_empty, None, false)
 }
 
-fn write_raw_at(path: &Path, content: &str, allow_empty: bool) -> Result<WriteOutcome, String> {
+/// 带冲突检测与强制写入的原始文本保存。
+pub fn write_raw_guarded(
+    content: &str,
+    allow_empty: bool,
+    expect_hash: Option<&str>,
+    force: bool,
+) -> Result<WriteOutcome, String> {
+    let path = known_hosts_path().ok_or_else(|| "无法定位 ~/.ssh/known_hosts".to_string())?;
+    write_raw_at(&path, content, allow_empty, expect_hash, force)
+}
+
+fn write_raw_at(
+    path: &Path,
+    content: &str,
+    allow_empty: bool,
+    expect_hash: Option<&str>,
+    force: bool,
+) -> Result<WriteOutcome, String> {
     let issues = validate_raw(content);
     if !issues.is_empty() {
         let detail = issues
@@ -497,16 +590,32 @@ fn write_raw_at(path: &Path, content: &str, allow_empty: bool) -> Result<WriteOu
         }
     }
 
-    let crlf = std::fs::read_to_string(path)
-        .map(|text| text.contains("\r\n"))
-        .unwrap_or_else(|_| content.contains("\r\n"));
+    let snapshot = file_io::read_text(path).map_err(|e| e.json())?;
+
+    if let Some(expected) = expect_hash {
+        if !expected.is_empty() && snapshot.exists && snapshot.hash != expected {
+            return Err(file_io::FileError::new(
+                "CONFLICT",
+                "known_hosts 已被外部修改，未写入",
+                path,
+                Some("点「重新加载」查看磁盘最新内容，或选择「覆盖」"),
+            )
+            .json());
+        }
+    }
+
+    let crlf = if snapshot.exists {
+        snapshot.content.contains("\r\n")
+    } else {
+        content.contains("\r\n")
+    };
 
     let mut text = content.replace("\r\n", "\n");
     if crlf {
         text = text.replace('\n', "\r\n");
     }
 
-    let backup_path = if path.exists() {
+    let backup_path = if snapshot.exists {
         Some(backup_file(path)?.display().to_string())
     } else {
         if let Some(parent) = path.parent() {
@@ -515,7 +624,11 @@ fn write_raw_at(path: &Path, content: &str, allow_empty: bool) -> Result<WriteOu
         None
     };
 
-    atomic_write(path, &text)?;
+    file_io::write_text(path, &text, None, force)
+        .map_err(|e| match e.hint {
+            Some(hint) => format!("{}（{}）", e.message, hint),
+            None => e.message,
+        })?;
 
     Ok(WriteOutcome {
         backup_path,
@@ -777,7 +890,11 @@ fn rewrite_at(path: &Path, plan: &RemovalPlan) -> Result<RemovalOutcome, String>
         text.push_str(if crlf { "\r\n" } else { "\n" });
     }
 
-    atomic_write(path, &text)?;
+    file_io::write_text(path, &text, None, false)
+        .map_err(|e| match e.hint {
+            Some(hint) => format!("{}（{}）", e.message, hint),
+            None => e.message,
+        })?;
 
     Ok(outcome)
 }
@@ -835,24 +952,24 @@ fn parse_line(line: &str) -> Option<LineRecord<'_>> {
     })
 }
 
+/// 备份 known_hosts。
+///
+/// 真实文件写进统一备份目录（与 config 同一套轮转规则）；
+/// 单测传入的临时路径备份到同目录，避免污染用户的 `~/.ssh-at/backups`。
 fn backup_file(path: &Path) -> Result<PathBuf, String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("读取 known_hosts 失败，已取消写入: {e}"))?;
+
+    if known_hosts_path().as_deref() == Some(path) {
+        let info = create_backup_sync(BackupKind::KnownHosts, &content)
+            .map_err(|e| format!("备份 known_hosts 失败，已取消写入: {e}"))?;
+        return Ok(PathBuf::from(info.file_path));
+    }
+
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let backup = path.with_file_name(format!("known_hosts.bak-{stamp}"));
     std::fs::copy(path, &backup).map_err(|e| format!("备份 known_hosts 失败，已取消写入: {e}"))?;
     Ok(backup)
-}
-
-fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
-    let tmp = path.with_file_name("known_hosts.ssh-at.tmp");
-    std::fs::write(&tmp, content).map_err(|e| format!("写入临时文件失败: {e}"))?;
-
-    if std::fs::rename(&tmp, path).is_err() {
-        // Windows 上 rename 不能覆盖已存在的文件
-        std::fs::remove_file(path).map_err(|e| format!("替换 known_hosts 失败: {e}"))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("替换 known_hosts 失败: {e}"))?;
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -983,6 +1100,36 @@ mod tests {
         let linked = link(parsed.entries, &hosts);
 
         assert_eq!(linked[0].matched_host.as_deref(), Some("lab"));
+    }
+
+    #[test]
+    fn same_target_multiple_aliases_are_all_seen() {
+        // tt / ttp 指向同一地址：两条记录都要算到两个别名頭上
+        let content = "[10.0.0.9]:2222 ssh-ed25519 AAAA\n[10.0.0.9]:2222 ssh-rsa BBBB\n";
+        let parsed = parse_entries(content);
+        let hosts = vec![host("tt", "10.0.0.9", 2222), host("ttp", "10.0.0.9", 2222)];
+
+        let linked = link(parsed.entries, &hosts);
+        assert_eq!(
+            linked[0].matched_hosts,
+            vec!["tt".to_string(), "ttp".to_string()]
+        );
+
+        let trust = resolve_trust(&hosts, &linked);
+        assert!(trust[0].seen, "tt 应为已见");
+        assert!(trust[1].seen, "ttp 应为已见");
+        assert_eq!(trust[1].record_count, 2);
+        assert_eq!(trust[0].key_types.len(), 2);
+    }
+
+    #[test]
+    fn trust_requires_matching_port() {
+        let content = "[10.0.0.9]:2222 ssh-ed25519 AAAA\n";
+        let parsed = parse_entries(content);
+        let hosts = vec![host("alias", "10.0.0.9", 22)];
+
+        let trust = resolve_trust(&hosts, &link(parsed.entries, &hosts));
+        assert!(!trust[0].seen);
     }
 
     #[test]

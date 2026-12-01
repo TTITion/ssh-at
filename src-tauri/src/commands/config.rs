@@ -1,4 +1,5 @@
-use ssh_at_core::config::{SshConfig, HostEntry};
+use ssh_at_core::config::{HostEntry, SaveOutcome, SshConfig};
+use ssh_at_storage::file_io::TextSnapshot;
 use std::net::IpAddr;
 use serde::Serialize;
 
@@ -262,4 +263,32 @@ pub async fn serialize_ssh_config(config: SshConfig) -> Result<String, String> {
 pub async fn parse_ssh_config(content: String) -> Result<SshConfig, String> {
     ssh_at_core::config::simple_parser::parse_ssh_config(&content)
         .map_err(|e| e.to_string())
+}
+
+/// 读取 config 原文（编辑器专用，一次 IPC 拿到内容 + 指纹）。
+#[tauri::command]
+pub async fn read_config_text() -> Result<TextSnapshot, String> {
+    tokio::task::spawn_blocking(ssh_at_core::config::read_config_text)
+        .await
+        .map_err(|e| format!("Join error: {e}"))?
+        .map_err(|e| e.json())
+}
+
+/// 保存编辑器里的 config 文本，返回规范化后的内容与新的指纹。
+#[tauri::command]
+pub async fn save_config_text(
+    content: String,
+    expect_hash: Option<String>,
+    force: Option<bool>,
+) -> Result<SaveOutcome, String> {
+    tokio::task::spawn_blocking(move || {
+        ssh_at_core::config::save_config_text(
+            &content,
+            expect_hash.as_deref(),
+            force.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| format!("Join error: {e}"))?
+    .map_err(|e| e.json())
 }

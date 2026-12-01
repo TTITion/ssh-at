@@ -42,6 +42,13 @@ fn main() {
             // Removed startup test - load_config() manages its own stack internally
             eprintln!("[SETUP] Application initialized, ready to handle commands");
 
+            // 旧版 known_hosts 备份散落在 ~/.ssh 下，启动时一次性迁进统一备份目录（幂等）
+            match ssh_at_storage::backup::migrate_legacy_known_hosts_backups() {
+                Ok(0) => {}
+                Ok(count) => eprintln!("[SETUP] migrated {count} legacy known_hosts backup(s)"),
+                Err(error) => eprintln!("[SETUP] legacy backup migration failed: {error}"),
+            }
+
             // Initialize system tray
             tray::create_tray(app.handle())?;
             eprintln!("[SETUP] System tray initialized");
@@ -79,6 +86,8 @@ fn main() {
             config::test_simple,
             config::load_ssh_config,
             config::save_ssh_config,
+            config::read_config_text,
+            config::save_config_text,
             config::serialize_ssh_config,
             config::parse_ssh_config,
             config::add_host,
@@ -97,6 +106,7 @@ fn main() {
             system::app_version,
             system::set_window_theme,
             system::open_ssh_session,
+            system::open_external_url,
             known_hosts::list_known_hosts,
             known_hosts::remove_known_hosts_entries,
             known_hosts::modify_known_hosts_entries,
