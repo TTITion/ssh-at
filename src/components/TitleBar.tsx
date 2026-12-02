@@ -68,21 +68,21 @@ function TitleBar() {
       <Box sx={{ display: 'flex', alignItems: 'stretch' }}>
         <IconButton
           size="small"
-          onClick={() => win.minimize()}
+          onClick={() => win.minimize().catch(() => undefined)}
           sx={{ borderRadius: 0, width: 46, height: '100%' }}
         >
           <Minimize fontSize="small" />
         </IconButton>
         <IconButton
           size="small"
-          onClick={() => win.toggleMaximize()}
+          onClick={() => win.toggleMaximize().catch(() => undefined)}
           sx={{ borderRadius: 0, width: 46, height: '100%' }}
         >
           {maximized ? <FilterNone fontSize="small" sx={{ transform: 'scale(0.85)' }} /> : <CropSquare fontSize="small" />}
         </IconButton>
         <IconButton
           size="small"
-          onClick={() => win.close()}
+          onClick={() => win.close().catch(() => undefined)}
           sx={{
             borderRadius: 0,
             width: 46,
