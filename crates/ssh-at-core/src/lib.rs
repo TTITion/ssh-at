@@ -1,6 +1,7 @@
 pub mod config;
 pub mod keys;
 pub mod knownhosts;
+pub mod process_util;
 pub mod proxy;
 
 pub use config::{SshConfig, HostEntry};

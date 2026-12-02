@@ -76,7 +76,9 @@ async fn scan_keys_impl(home: Option<&Path>) -> Result<Vec<KeyInfo>> {
 
 /// 同步提取密钥指纹：调用 ssh-keygen -lf。失败（加密私钥、未安装 ssh-keygen 等）时返回 None。
 fn fingerprint_sync(path: &PathBuf) -> Option<String> {
-    let output = std::process::Command::new("ssh-keygen")
+    let mut cmd = std::process::Command::new("ssh-keygen");
+    crate::process_util::hide_console_window(&mut cmd);
+    let output = cmd
         .arg("-lf")
         .arg(path)
         .arg("-E")

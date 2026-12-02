@@ -50,8 +50,9 @@ pub async fn open_config_dir() -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer")
-            .arg(path_str)
+        let mut cmd = Command::new("explorer");
+        ssh_at_core::process_util::hide_console_window(&mut cmd);
+        cmd.arg(path_str)
             .spawn()
             .map_err(|e| format!("Failed to open directory: {}", e))?;
     }
@@ -79,8 +80,9 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn open_url(url: &str) -> Result<(), String> {
-    Command::new("rundll32.exe")
-        .args(["url.dll,FileProtocolHandler", url])
+    let mut cmd = Command::new("rundll32.exe");
+    ssh_at_core::process_util::hide_console_window(&mut cmd);
+    cmd.args(["url.dll,FileProtocolHandler", url])
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("打开链接失败: {e}"))

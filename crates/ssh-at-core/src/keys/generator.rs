@@ -1,4 +1,5 @@
 use super::types::KeyType;
+use crate::process_util::hide_console_window;
 use anyhow::Result;
 use tokio::process::Command;
 
@@ -19,6 +20,7 @@ pub async fn generate_key(
     };
 
     let mut cmd = Command::new("ssh-keygen");
+    hide_console_window(cmd.as_std_mut());
     cmd.arg("-t").arg(type_arg)
        .arg("-f").arg(path)
        .arg("-N").arg(passphrase.unwrap_or(""));
@@ -51,7 +53,9 @@ pub async fn generate_key(
 
 /// Get fingerprint of an SSH key
 pub async fn get_fingerprint(path: &str) -> Result<String> {
-    let output = Command::new("ssh-keygen")
+    let mut cmd = Command::new("ssh-keygen");
+    hide_console_window(cmd.as_std_mut());
+    let output = cmd
         .arg("-lf")
         .arg(path)
         .arg("-E")

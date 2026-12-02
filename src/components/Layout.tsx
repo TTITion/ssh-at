@@ -10,6 +10,7 @@ import SettingsPage from '../pages/SettingsPage'
 import KnownHostsPage from '../pages/KnownHostsPage'
 import OverviewPage from '../pages/OverviewPage'
 import PageShell from './PageShell'
+import TitleBar from './TitleBar'
 import { useUnsaved } from '../contexts/UnsavedContext'
 
 // 编辑器页面（含 Monaco）按需加载，避免约 4MB 的 Monaco 打进首屏主包
@@ -58,7 +59,9 @@ function Layout() {
   }
 
   return (
-    <Box sx={{ display: 'flex', height: '100vh' }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+      <TitleBar />
+      <Box sx={{ display: 'flex', flexGrow: 1, overflow: 'hidden', minHeight: 0 }}>
       <Drawer
         variant="permanent"
         sx={{
@@ -170,6 +173,7 @@ function Layout() {
           <Route path="/backups" element={<BackupsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
+      </Box>
       </Box>
 
       {/* 有未保存的编辑时离开页面要确认 */}
