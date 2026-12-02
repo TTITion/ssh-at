@@ -387,12 +387,14 @@ function KnownHostsDialog({
             : undefined
         }
       >
-        <DialogTitle sx={{ pb: 1 }}>{t('knownHosts.title')}</DialogTitle>
+        {!embedded && <DialogTitle sx={{ pb: 1 }}>{t('knownHosts.title')}</DialogTitle>}
 
-        <DialogContent>
-          <Typography variant="body2" color="text.secondary" gutterBottom>
-            {t('knownHosts.description')}
-          </Typography>
+        <DialogContent sx={embedded ? { p: 0 } : undefined}>
+          {!embedded && (
+            <Typography variant="body2" color="text.secondary" gutterBottom>
+              {t('knownHosts.description')}
+            </Typography>
+          )}
 
           {report && (
             <Typography

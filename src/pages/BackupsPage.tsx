@@ -13,6 +13,7 @@ import { Restore, Delete, Refresh } from '@mui/icons-material'
 import { useTranslation } from 'react-i18next'
 import { listBackups, restoreBackup, deleteBackup, loadSettings, parseAppError, type BackupInfo } from '../api/tauri'
 import { ask } from '@tauri-apps/plugin-dialog'
+import PageShell from '../components/PageShell'
 import { useToast } from '../hooks/useToast'
 
 function BackupsPage() {
@@ -100,13 +101,14 @@ function BackupsPage() {
   }
 
   return (
-    <Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 3 }}>
-        <Typography variant="h4">{t('backups.title')}</Typography>
+    <PageShell
+      title={t('backups.title')}
+      actions={
         <Button startIcon={<Refresh />} onClick={() => refetch()}>
           {t('backups.refresh')}
         </Button>
-      </Box>
+      }
+    >
 
       <Alert severity="info" sx={{ mb: 3 }}>
         {t('backups.infoMessage', { limit: settings?.backup_limit || 10 })}
@@ -193,7 +195,7 @@ function BackupsPage() {
         </Card>
       )}
       {toastElement}
-    </Box>
+    </PageShell>
   )
 }
 

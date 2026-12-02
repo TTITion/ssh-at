@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Box, Card, CardContent, Grid, Typography } from '@mui/material'
+import { Alert, Card, CardContent, Grid, Typography } from '@mui/material'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { listBackups, listKnownHosts, loadSshConfig, scanSshKeys } from '../api/tauri'
+import PageShell from '../components/PageShell'
 
 /**
  * 总览 / 健康检查：把散落在各页的「主机 / 密钥 / 已知主机 / 备份」聚到一处，
@@ -28,13 +29,7 @@ function OverviewPage() {
   ]
 
   return (
-    <Box>
-      <Typography variant="h4" gutterBottom>
-        {t('overview.title')}
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-        {t('overview.subtitle')}
-      </Typography>
+    <PageShell title={t('overview.title')} description={t('overview.subtitle')}>
 
       <Grid container spacing={2} sx={{ mb: 3 }}>
         {stats.map((item) => (
@@ -85,7 +80,7 @@ function OverviewPage() {
           {t('overview.invalidKnown', { count: knownHosts.invalid_count })}
         </Alert>
       )}
-    </Box>
+    </PageShell>
   )
 }
 

@@ -151,6 +151,10 @@ fn main() {
                         }
                     }
                 }
+                // 窗口以 visible=false 启动，等尺寸/位置恢复后再显示，避免启动时闪烁
+                if let Err(error) = window.show() {
+                    eprintln!("[WINDOW] show window failed: {error}");
+                }
                 let last_state = Arc::new(Mutex::new(restored));
 
                 let window_clone = window.clone();

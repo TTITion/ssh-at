@@ -15,6 +15,7 @@ import { scanSshKeys, generateSshKey, deleteSshKey, readPublicKey, loadSettings,
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import GenerateKeyDialog from '../components/GenerateKeyDialog'
+import PageShell from '../components/PageShell'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 
@@ -117,26 +118,19 @@ function KeysPage() {
   }
 
   return (
-    <Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 3 }}>
-        <Typography variant="h4">{t('keys.title')}</Typography>
-        <Box>
-          <Button
-            startIcon={<Refresh />}
-            onClick={() => refetch()}
-            sx={{ mr: 1 }}
-          >
+    <PageShell
+      title={t('keys.title')}
+      actions={
+        <>
+          <Button startIcon={<Refresh />} onClick={() => refetch()}>
             {t('keys.refresh')}
           </Button>
-          <Button
-            variant="contained"
-            startIcon={<Add />}
-            onClick={() => setDialogOpen(true)}
-          >
+          <Button variant="contained" startIcon={<Add />} onClick={() => setDialogOpen(true)}>
             {t('keys.generateKey')}
           </Button>
-        </Box>
-      </Box>
+        </>
+      }
+    >
 
       <GenerateKeyDialog
         open={dialogOpen}
@@ -269,7 +263,7 @@ function KeysPage() {
           </CardContent>
         </Card>
       )}
-    </Box>
+    </PageShell>
   )
 }
 

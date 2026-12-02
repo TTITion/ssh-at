@@ -23,14 +23,27 @@ function Layout() {
   const { hasUnsaved } = useUnsaved()
   const [pendingPath, setPendingPath] = useState<string | null>(null)
 
-  const menuItems = [
-    { text: t('menu.overview'), icon: <Dashboard />, path: '/overview' },
-    { text: t('menu.hosts'), icon: <Computer />, path: '/' },
-    { text: t('menu.sshKeys'), icon: <VpnKey />, path: '/keys' },
-    { text: t('menu.knownHosts'), icon: <Fingerprint />, path: '/known-hosts' },
-    { text: t('menu.configEditor'), icon: <Code />, path: '/editor' },
-    { text: t('menu.backups'), icon: <Backup />, path: '/backups' },
-    { text: t('menu.settings'), icon: <Settings />, path: '/settings' },
+  const menuGroups = [
+    {
+      label: t('menu.groupWorkspace'),
+      items: [
+        { text: t('menu.overview'), icon: <Dashboard />, path: '/overview' },
+        { text: t('menu.hosts'), icon: <Computer />, path: '/' },
+        { text: t('menu.knownHosts'), icon: <Fingerprint />, path: '/known-hosts' },
+        { text: t('menu.sshKeys'), icon: <VpnKey />, path: '/keys' },
+      ],
+    },
+    {
+      label: t('menu.groupTools'),
+      items: [
+        { text: t('menu.configEditor'), icon: <Code />, path: '/editor' },
+        { text: t('menu.backups'), icon: <Backup />, path: '/backups' },
+      ],
+    },
+    {
+      label: t('menu.groupSystem'),
+      items: [{ text: t('menu.settings'), icon: <Settings />, path: '/settings' }],
+    },
   ]
 
   // 编辑器有未保存内容时，先确认再离开（否则切页会把编辑丢掉）
@@ -95,20 +108,42 @@ function Layout() {
           </Typography>
         </Box>
 
-        <Box sx={{ overflow: 'auto' }}>
-          <List>
-            {menuItems.map((item) => (
-              <ListItem key={item.text} disablePadding>
-                <ListItemButton
-                  selected={location.pathname === item.path}
-                  onClick={() => go(item.path)}
-                >
-                  <ListItemIcon>{item.icon}</ListItemIcon>
-                  <ListItemText primary={item.text} />
-                </ListItemButton>
-              </ListItem>
-            ))}
-          </List>
+        <Box sx={{ overflow: 'auto', flex: 1 }}>
+          {menuGroups.map((group) => (
+            <Box key={group.label} sx={{ mb: 1 }}>
+              <Typography
+                variant="caption"
+                sx={{
+                  display: 'block',
+                  px: 2.5,
+                  pt: 1.5,
+                  pb: 0.5,
+                  color: 'text.disabled',
+                  fontWeight: 600,
+                  letterSpacing: 0.5,
+                }}
+              >
+                {group.label}
+              </Typography>
+              <List dense disablePadding>
+                {group.items.map((item) => (
+                  <ListItem key={item.path} disablePadding>
+                    <ListItemButton
+                      selected={location.pathname === item.path}
+                      onClick={() => go(item.path)}
+                      sx={{ mx: 1, borderRadius: 1 }}
+                    >
+                      <ListItemIcon sx={{ minWidth: 36 }}>{item.icon}</ListItemIcon>
+                      <ListItemText
+                        primary={item.text}
+                        primaryTypographyProps={{ fontSize: '0.875rem' }}
+                      />
+                    </ListItemButton>
+                  </ListItem>
+                ))}
+              </List>
+            </Box>
+          ))}
         </Box>
       </Drawer>
       <Box component="main" sx={{ flexGrow: 1, p: 3, overflow: 'auto' }}>

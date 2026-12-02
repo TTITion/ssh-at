@@ -30,6 +30,7 @@ import {
   type RawFile,
   type TextSnapshot,
 } from '../api/tauri'
+import PageShell from '../components/PageShell'
 import { useToast } from '../hooks/useToast'
 
 type FileKind = 'config' | 'known_hosts'
@@ -43,14 +44,22 @@ interface SaveIssue {
   target: FileKind
 }
 
-/** 统计行数与有效记录数（known_hosts 用）。 */
-function countRecords(text: string) {
-  const lines = text.length === 0 ? [] : text.split('\n')
-  const records = lines.filter((line) => {
-    const trimmed = line.trim()
-    return trimmed.length > 0 && !trimmed.startsWith('#')
-  })
-  return { lines: lines.length, records: records.length }
+/**
+ * 统计行数与有效记录数。
+ * - 行数：去掉末尾换行产生的空段，避免多算 1 行。
+ * - 记录数：config 数 Host 块（一个 Host 块含多行参数）；known_hosts 一行就是一条记录。
+ */
+function countRecords(text: string, kind: FileKind) {
+  if (text.length === 0) return { lines: 0, records: 0 }
+  const lines = text.replace(/\n$/, '').split('\n')
+  const records =
+    kind === 'config'
+      ? lines.filter((line) => /^\s*Host\s+/i.test(line)).length
+      : lines.filter((line) => {
+          const trimmed = line.trim()
+          return trimmed.length > 0 && !trimmed.startsWith('#')
+        }).length
+  return { lines: lines.length, records }
 }
 
 /** 备份时间戳 YYYYMMDD_HHMMSS_mmm → 可读时间。 */
@@ -130,7 +139,7 @@ function ConfigEditorPage() {
 
   const currentText = kind === 'config' ? configText : knownText
   const dirty = kind === 'config' ? configDirty : knownDirty
-  const stats = useMemo(() => countRecords(currentText), [currentText])
+  const stats = useMemo(() => countRecords(currentText, kind), [currentText, kind])
 
   // 把脏状态交给 Layout，切换页面时会被拦一下
   const dirtyRef = useRef(dirty)
@@ -351,19 +360,10 @@ function ConfigEditorPage() {
     kind === 'config' ? '~/.ssh/config' : knownQuery.data?.path ?? '~/.ssh/known_hosts'
 
   return (
-    <Box>
-      <Box
-        sx={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 2,
-          mb: 2,
-          flexWrap: 'wrap',
-        }}
-      >
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-          <Typography variant="h4">{t('config.title')}</Typography>
+    <PageShell
+      title={t('config.title')}
+      actions={
+        <>
           <ToggleButtonGroup
             size="small"
             exclusive
@@ -373,9 +373,6 @@ function ConfigEditorPage() {
             <ToggleButton value="config">{t('config.fileConfig')}</ToggleButton>
             <ToggleButton value="known_hosts">{t('config.fileKnownHosts')}</ToggleButton>
           </ToggleButtonGroup>
-        </Box>
-
-        <Box sx={{ display: 'flex', gap: 1 }}>
           <Button startIcon={<RestorePage />} onClick={handleReset} disabled={!dirty || saving}>
             {t('config.reset')}
           </Button>
@@ -387,8 +384,9 @@ function ConfigEditorPage() {
           >
             {saving ? t('config.saving') : t('config.save')}
           </Button>
-        </Box>
-      </Box>
+        </>
+      }
+    >
 
       <Typography
         variant="caption"
@@ -450,7 +448,9 @@ function ConfigEditorPage() {
 
       <Box sx={{ display: 'flex', gap: 2, mt: 1, alignItems: 'center' }}>
         <Typography variant="caption" color="text.secondary">
-          {t('config.statusBar', { lines: stats.lines, records: stats.records })}
+          {kind === 'config'
+            ? t('config.statusBarConfig', { lines: stats.lines, records: stats.records })
+            : t('config.statusBarKnown', { lines: stats.lines, records: stats.records })}
         </Typography>
         {dirty && (
           <Typography variant="caption" color="warning.main">
@@ -572,7 +572,7 @@ function ConfigEditorPage() {
       </Dialog>
 
       {toastElement}
-    </Box>
+    </PageShell>
   )
 }
 

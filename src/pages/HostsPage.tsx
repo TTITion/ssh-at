@@ -56,6 +56,7 @@ import {
 } from '../api/tauri'
 import HostDialog from '../components/HostDialog'
 import KnownHostsDialog from '../components/KnownHostsDialog'
+import PageShell from '../components/PageShell'
 import { useToast } from '../hooks/useToast'
 
 type TrustFilter = 'all' | 'seen' | 'missing'
@@ -391,12 +392,10 @@ function HostsPage() {
   const pendingKnown = pendingDelete ? trustByHost.get(pendingDelete.host) : undefined
 
   return (
-    <Box sx={{ p: 3 }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Typography variant="h4" fontWeight={600}>
-          {t('hosts.title')}
-        </Typography>
-        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
+    <PageShell
+      title={t('hosts.title')}
+      actions={
+        <>
           <Button startIcon={<Refresh />} onClick={() => refetch()}>
             {t('hosts.refresh')}
           </Button>
@@ -413,8 +412,9 @@ function HostsPage() {
           <Button variant="contained" startIcon={<Add />} onClick={handleAdd}>
             {t('hosts.addHost')}
           </Button>
-        </Box>
-      </Box>
+        </>
+      }
+    >
 
       <HostDialog
         open={dialogOpen}
@@ -756,7 +756,7 @@ function HostsPage() {
       </Dialog>
 
       {toastElement}
-    </Box>
+    </PageShell>
   )
 }
 

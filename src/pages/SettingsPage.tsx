@@ -17,6 +17,7 @@ import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitHub, BugReport } from '@mui/icons-material'
 import { useThemeMode } from '../contexts/ThemeContext'
+import PageShell from '../components/PageShell'
 import { openConfigDir, getAppVersion, loadSettings, saveSettings, openExternalUrl, type AppSettings } from '../api/tauri'
 
 const REPO_URL = 'https://github.com/TTITion/ssh-at'
@@ -73,11 +74,7 @@ function SettingsPage() {
   }
 
   return (
-    <Box>
-      <Typography variant="h4" gutterBottom>
-        {t('settings.title')}
-      </Typography>
-
+    <PageShell title={t('settings.title')}>
       <Card sx={{ mb: 2 }}>
         <CardContent>
           <Typography variant="h6" gutterBottom>
@@ -261,7 +258,7 @@ function SettingsPage() {
           </Button>
         </CardContent>
       </Card>
-    </Box>
+    </PageShell>
   )
 }
 
