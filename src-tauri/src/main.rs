@@ -151,10 +151,16 @@ fn main() {
                         }
                     }
                 }
-                // 窗口以 visible=false 启动，等尺寸/位置恢复后再显示，避免启动时闪烁
-                if let Err(error) = window.show() {
-                    eprintln!("[WINDOW] show window failed: {error}");
-                }
+                // 窗口保持隐藏，等前端把主题（含原生标题栏配色）应用好后再由前端 show()，
+                // 避免「默认色标题栏先出现、随即被改成深色」的启动闪烁。
+                // 兜底：若前端 3 秒内没能 show（例如脚本异常），强制显示，防止窗口不出现。
+                let window_fallback = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    if let Ok(false) = window_fallback.is_visible() {
+                        let _ = window_fallback.show();
+                    }
+                });
                 let last_state = Arc::new(Mutex::new(restored));
 
                 let window_clone = window.clone();

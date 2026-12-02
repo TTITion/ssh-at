@@ -1,6 +1,7 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react'
+import { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
 import { PaletteMode } from '@mui/material'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { setWindowTheme } from '../api/tauri'
 
 type ThemeMode = 'light' | 'dark' | 'system'
@@ -27,6 +28,9 @@ interface ThemeContextProviderProps {
 }
 
 export const ThemeContextProvider = ({ children }: ThemeContextProviderProps) => {
+  // 只在「主题就绪」后显示窗口一次
+  const shownRef = useRef(false)
+
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('themeMode')
     return (saved as ThemeMode) || 'system'
@@ -57,12 +61,25 @@ export const ThemeContextProvider = ({ children }: ThemeContextProviderProps) =>
     }
   }, [themeMode])
 
-  // 同步原生窗口标题栏与浏览器控件配色，避免深色界面顶着一条白色标题栏
+  // 同步原生窗口标题栏与浏览器控件配色，避免深色界面顶着一条白色标题栏。
+  // 窗口以 visible=false 创建：等主题（含原生标题栏配色）应用后再 show，
+  // 避免「默认色标题栏先出现、再被改成深色」的启动闪烁。
   useEffect(() => {
     document.documentElement.style.colorScheme = mode
-    setWindowTheme(mode).catch((error) => {
-      console.warn('[ThemeContext] setWindowTheme failed:', error)
-    })
+    setWindowTheme(mode)
+      .catch((error) => {
+        console.warn('[ThemeContext] setWindowTheme failed:', error)
+      })
+      .finally(() => {
+        if (!shownRef.current) {
+          shownRef.current = true
+          getCurrentWindow()
+            .show()
+            .catch((error) => {
+              console.warn('[ThemeContext] show window failed:', error)
+            })
+        }
+      })
   }, [mode])
 
   const toggleTheme = () => {

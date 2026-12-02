@@ -9,6 +9,7 @@ import BackupsPage from '../pages/BackupsPage'
 import SettingsPage from '../pages/SettingsPage'
 import KnownHostsPage from '../pages/KnownHostsPage'
 import OverviewPage from '../pages/OverviewPage'
+import PageShell from './PageShell'
 import { useUnsaved } from '../contexts/UnsavedContext'
 
 // 编辑器页面（含 Monaco）按需加载，避免约 4MB 的 Monaco 打进首屏主包
@@ -146,7 +147,7 @@ function Layout() {
           ))}
         </Box>
       </Drawer>
-      <Box component="main" sx={{ flexGrow: 1, p: 3, overflow: 'auto' }}>
+      <Box component="main" sx={{ flexGrow: 1, p: 3, overflow: 'auto', scrollbarGutter: 'stable' }}>
         <Routes>
           <Route path="/" element={<HostsPage />} />
           <Route path="/overview" element={<OverviewPage />} />
@@ -157,9 +158,9 @@ function Layout() {
             element={
               <Suspense
                 fallback={
-                  <Box sx={{ p: 4 }}>
-                    <Typography>{t('common.loading')}</Typography>
-                  </Box>
+                  <PageShell title={t('config.title')}>
+                    <Typography color="text.secondary">{t('common.loading')}</Typography>
+                  </PageShell>
                 }
               >
                 <ConfigEditorPage />
